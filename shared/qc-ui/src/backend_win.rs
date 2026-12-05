@@ -53,15 +53,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
+    CreateWindowExW, GetWindowRect, SetCursor, SetCursorPos, SetLayeredWindowAttributes, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
     GetCursorPos, GetSystemMetrics, LoadCursorW, MsgWaitForMultipleObjects, PeekMessageW,
     RegisterClassExW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, CS_HREDRAW,
-    CS_VREDRAW, CW_USEDEFAULT, HWND_TOP, IDC_ARROW, MSG, PM_REMOVE, QS_ALLINPUT,
+    CS_VREDRAW, CW_USEDEFAULT, HWND_TOP, IDC_ARROW, IDC_CROSS, LWA_ALPHA, MSG, PM_REMOVE,
+    HTCLIENT, QS_ALLINPUT,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WM_CHAR, WM_CLOSE, WM_DESTROY,
     WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE, WM_SYSKEYDOWN,
-    WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE, WM_SYSKEYDOWN,
+    WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU,
 };
 
 use crate::event::{Event, Key, Modifiers, MouseButton, WindowId};
@@ -73,6 +75,13 @@ const CLASS_POPUP: PCWSTR = w!("quriEditorPopup");
 thread_local! {
     /// WndProc이 밀어 넣고 `poll_event`가 꺼내 간다.
     static QUEUE: RefCell<VecDeque<Event>> = RefCell::new(VecDeque::new());
+
+    /// 창마다 고른 포인터 모양.
+    ///
+    /// WndProc 은 C 콜백이라 `&mut Backend` 를 못 본다. Windows 는 마우스가
+    /// 창 위에 올 때마다 `WM_SETCURSOR` 로 다시 물어보므로, 그때 답하려면
+    /// 콜백에서 닿는 자리에 둬야 한다. UI 는 한 스레드에서만 돈다.
+    static CURSORS: RefCell<HashMap<isize, crate::Cursor>> = RefCell::new(HashMap::new());
 }
 
 fn push(e: Event) {
@@ -255,6 +264,8 @@ fn make_dib(w: u32, h: u32) -> Result<(HDC, HBITMAP, HGDIOBJ, *mut u8), String> 
 struct Entry {
     hwnd: HWND,
     surface: crate::Surface,
+    /// `WM_SETCURSOR` 때 다시 세우려고 들고 있는다.
+    cursor: crate::Cursor,
 }
 
 pub struct Backend {
@@ -272,9 +283,29 @@ impl Backend {
     pub fn create_window(&mut self, opts: &WindowOptions<'_>) -> Result<WindowId, String> {
         let title: Vec<u16> = opts.title.encode_utf16().chain(std::iter::once(0)).collect();
         let (class, style, ex) = match opts.kind {
-            WindowKind::Normal => (CLASS_NORMAL, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, Default::default()),
+            WindowKind::Normal => {
+                (CLASS_NORMAL, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, Default::default())
+            }
+            // 대화상자 — 제목 표시줄은 두고 크기 조절만 뺀다.
+            WindowKind::Dialog => (
+                CLASS_NORMAL,
+                WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
+                Default::default(),
+            ),
             // 팝업은 장식도 작업 표시줄 항목도 없이 위에 뜬다.
             WindowKind::Popup => (CLASS_POPUP, WS_POPUP, WS_EX_TOPMOST | WS_EX_TOOLWINDOW),
+            // 오버레이는 전체화면을 덮는다. X11 의 override-redirect 에
+            // 해당하는 것이 Windows 에는 없다 — 애초에 창 관리자가 끼어들어
+            // 애니메이션을 붙이지 않으므로 topmost 팝업이면 충분하다.
+            WindowKind::Overlay => (CLASS_POPUP, WS_POPUP, WS_EX_TOPMOST | WS_EX_TOOLWINDOW),
+            // 핀은 항상 위에 두되, 투명도를 걸 수 있게 레이어드로 만든다.
+            // WS_EX_TOOLWINDOW 가 Alt+Tab 과 작업 표시줄에서 빼 준다 —
+            // X11 의 _NET_WM_STATE_SKIP_TASKBAR·SKIP_PAGER 자리다.
+            WindowKind::Pin => (
+                CLASS_POPUP,
+                WS_POPUP,
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            ),
         };
         let r = opts.rect;
         let (x, y) = if r.left == 0 && r.top == 0 && opts.kind == WindowKind::Normal {
@@ -306,7 +337,10 @@ impl Backend {
         let (cw, ch) = client_size(hwnd);
         let surface = SurfaceImpl::new(hwnd, cw, ch)?;
         let id = hwnd.0 as u64;
-        self.windows.insert(id, Entry { hwnd, surface: crate::Surface { inner: surface } });
+        self.windows.insert(
+            id,
+            Entry { hwnd, surface: crate::Surface { inner: surface }, cursor: crate::Cursor::Default },
+        );
         Ok(WindowId(id))
     }
 
@@ -372,6 +406,56 @@ impl Backend {
         match self.windows.get(&window.0) {
             Some(e) => (e.surface.width(), e.surface.height()),
             None => (0, 0),
+        }
+    }
+
+    /// 화면 좌표로 본 창의 자리와 크기.
+    pub fn window_rect(&self, window: WindowId) -> Rect {
+        let Some(e) = self.windows.get(&window.0) else {
+            return Rect::from_xywh(0, 0, 0, 0);
+        };
+        let mut r = RECT::default();
+        unsafe {
+            if GetWindowRect(e.hwnd, &mut r).is_err() {
+                return Rect::from_xywh(0, 0, 0, 0);
+            }
+        }
+        Rect::from_xywh(r.left, r.top, r.right - r.left, r.bottom - r.top)
+    }
+
+    /// 창 클래스에 커서를 거는 대신 창마다 바꾼다.
+    ///
+    /// Windows 는 마우스가 창 위에 올 때마다 `WM_SETCURSOR` 로 물어본다.
+    /// 여기서 고른 것을 기억해 두었다가 그때 세운다 — `SetCursor` 를 지금
+    /// 한 번 부르면 다음 마우스 이동에 바로 되돌아간다.
+    pub fn set_cursor(&mut self, window: WindowId, cursor: crate::Cursor) {
+        let Some(e) = self.windows.get(&window.0) else { return };
+        CURSORS.with(|m| m.borrow_mut().insert(e.hwnd.0 as isize, cursor));
+        // 지금 포인터가 그 창 위에 있으면 바로 바뀌게 한 번 세운다. 다음
+        // 마우스 이동부터는 아래 WM_SETCURSOR 가 유지해 준다.
+        unsafe {
+            if let Ok(c) = LoadCursorW(None, cursor_name(cursor)) {
+                SetCursor(c);
+            }
+        }
+    }
+
+    /// 레이어드 창의 알파. `WS_EX_LAYERED` 가 걸려 있어야 듣는다(Pin).
+    pub fn set_opacity(&mut self, window: WindowId, value: f32) {
+        let Some(e) = self.windows.get(&window.0) else { return };
+        unsafe {
+            let _ = SetLayeredWindowAttributes(
+                e.hwnd,
+                COLORREF(0),
+                (value * 255.0) as u8,
+                LWA_ALPHA,
+            );
+        }
+    }
+
+    pub fn warp_pointer(&mut self, x: i32, y: i32) {
+        unsafe {
+            let _ = SetCursorPos(x, y);
         }
     }
 
@@ -641,6 +725,13 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
     (((r.right - r.left).max(1)) as u32, ((r.bottom - r.top).max(1)) as u32)
 }
 
+fn cursor_name(cursor: crate::Cursor) -> PCWSTR {
+    match cursor {
+        crate::Cursor::Default => IDC_ARROW,
+        crate::Cursor::Crosshair => IDC_CROSS,
+    }
+}
+
 fn modifiers() -> Modifiers {
     let down = |k: VIRTUAL_KEY| unsafe { (GetKeyState(k.0 as i32) as u16 & 0x8000) != 0 };
     Modifiers {
@@ -701,6 +792,20 @@ unsafe extern "system" fn wnd_proc(
     let hi = |l: LPARAM| (((l.0 >> 16) & 0xFFFF) as i16) as f32;
 
     match msg {
+        WM_SETCURSOR => {
+            // lParam 아래 16비트가 히트테스트 결과다. 창 안쪽(HTCLIENT)일
+            // 때만 우리가 정한다 — 테두리에서는 크기 조절 화살표가 나와야
+            // 한다. 처리했으면 TRUE 를 돌려 기본 동작을 막는다.
+            if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
+                let want = CURSORS.with(|m| m.borrow().get(&(hwnd.0 as isize)).copied());
+                if let Some(c) = want {
+                    if let Ok(h) = LoadCursorW(None, cursor_name(c)) {
+                        SetCursor(h);
+                        return LRESULT(1);
+                    }
+                }
+            }
+        }
         WM_PAINT => {
             // 우리가 BitBlt로 올리므로 여기서 그릴 것은 없다. 무효 영역만
             // 치우고 편집기에게 "다시 그려라"를 올린다.
@@ -722,6 +827,7 @@ unsafe extern "system" fn wnd_proc(
             return LRESULT(0);
         }
         WM_DESTROY => {
+            CURSORS.with(|m| m.borrow_mut().remove(&(hwnd.0 as isize)));
             push(Event::Destroyed { window: id });
             return LRESULT(0);
         }

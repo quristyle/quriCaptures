@@ -78,7 +78,12 @@ impl Backend {
     pub fn create_window(&mut self, opts: &WindowOptions<'_>) -> Result<WindowId, String> {
         let kind = match opts.kind {
             WindowKind::Normal => CoreKind::Normal,
+            WindowKind::Dialog => CoreKind::Dialog,
+            // 팝업도 창 관리자를 거치지 않는다. 띄우는 애니메이션이 붙으면
+            // 고르는 동안 자리가 흔들린다.
             WindowKind::Popup => CoreKind::Overlay,
+            WindowKind::Overlay => CoreKind::Overlay,
+            WindowKind::Pin => CoreKind::Pin,
         };
         let win = winmod::create(&self.x11, CoreOpts::new(kind, opts.rect, opts.title))?;
         let surface = crate::x11::Surface::new(
@@ -228,6 +233,88 @@ impl Backend {
             Some(t) => (t.dst_x as i32, t.dst_y as i32),
             None => (x, y),
         }
+    }
+
+    pub fn window_rect(&self, window: WindowId) -> Rect {
+        match self
+            .x11
+            .conn
+            .get_geometry(window.0 as u32)
+            .ok()
+            .and_then(|c| c.reply().ok())
+        {
+            Some(g) => Rect::from_xywh(g.x as i32, g.y as i32, g.width as i32, g.height as i32),
+            None => Rect::from_xywh(0, 0, 0, 0),
+        }
+    }
+
+    /// 글꼴 커서(`cursor` 글꼴)에서 모양을 꺼내 창에 건다.
+    ///
+    /// X11 의 표준 커서는 `cursor` 라는 글꼴의 글리프로 들어 있다. 34/35 가
+    /// 십자(XC_crosshair)와 그 마스크다. 창마다 한 번만 걸면 되므로
+    /// 만들자마자 버려도 서버 쪽에 남는다.
+    pub fn set_cursor(&mut self, window: WindowId, cursor: crate::Cursor) {
+        use x11rb::protocol::xproto::ChangeWindowAttributesAux;
+
+        let glyph = match cursor {
+            crate::Cursor::Default => {
+                let _ = self.x11.conn.change_window_attributes(
+                    window.0 as u32,
+                    &ChangeWindowAttributesAux::new().cursor(x11rb::NONE),
+                );
+                return;
+            }
+            crate::Cursor::Crosshair => 34u16,
+        };
+
+        let (Ok(font), Ok(cur)) = (self.x11.conn.generate_id(), self.x11.conn.generate_id()) else {
+            return;
+        };
+        if self.x11.conn.open_font(font, b"cursor").is_err() {
+            return;
+        }
+        let _ = self.x11.conn.create_glyph_cursor(
+            cur, font, font, glyph, glyph + 1, 0, 0, 0, 0xFFFF, 0xFFFF, 0xFFFF,
+        );
+        let _ = self
+            .x11
+            .conn
+            .change_window_attributes(window.0 as u32, &ChangeWindowAttributesAux::new().cursor(cur));
+        let _ = self.x11.conn.close_font(font);
+    }
+
+    /// `_NET_WM_WINDOW_OPACITY` — 합성 관리자가 읽어 간다. 없으면 무시된다.
+    pub fn set_opacity(&mut self, window: WindowId, value: f32) {
+        use x11rb::protocol::xproto::{AtomEnum, PropMode};
+        use x11rb::wrapper::ConnectionExt as _;
+
+        let Some(atom) = self
+            .x11
+            .conn
+            .intern_atom(false, b"_NET_WM_WINDOW_OPACITY")
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.atom)
+        else {
+            return;
+        };
+        let raw = (value * u32::MAX as f32) as u32;
+        let _ = self.x11.conn.change_property32(
+            PropMode::REPLACE,
+            window.0 as u32,
+            atom,
+            AtomEnum::CARDINAL,
+            &[raw],
+        );
+        let _ = self.x11.conn.flush();
+    }
+
+    pub fn warp_pointer(&mut self, x: i32, y: i32) {
+        let _ = self
+            .x11
+            .conn
+            .warp_pointer(x11rb::NONE, self.x11.root, 0, 0, 0, 0, x as i16, y as i16);
+        let _ = self.x11.conn.flush();
     }
 
     pub fn screen_rect(&self) -> Rect {

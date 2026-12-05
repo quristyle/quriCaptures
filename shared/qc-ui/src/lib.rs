@@ -49,13 +49,41 @@ pub use event::{Event, Key, Modifiers, MouseButton, WindowId};
 
 use qc_core::image::{CpuImage, Rect};
 
-/// 창의 성격. 창 관리자에게 알리는 방식이 플랫폼마다 달라 뜻만 받는다.
+/// 창의 성격. 창 관리자에게 알리는 방식이 플랫폼마다 달라 **뜻만** 받는다.
+///
+/// X11 에서는 override-redirect 와 `_NET_WM_STATE` 조합으로, Windows 에서는
+/// 창 스타일과 확장 스타일로 옮긴다. 부르는 쪽은 "이 창이 무엇인가" 만
+/// 말하고 방법은 백엔드가 정한다.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WindowKind {
-    /// 제목 표시줄이 있는 보통 창.
+    /// 제목 표시줄이 있는 보통 창. 히스토리 목록 같은 것.
     Normal,
-    /// 장식 없이 위에 뜨는 팝업(색 선택기 같은 것).
+    /// 제목 표시줄은 있지만 크기를 바꿀 수 없는 대화상자. 설정 창.
+    Dialog,
+    /// 장식 없이 위에 뜨는 팝업. 색 선택기·오른쪽 클릭 메뉴.
+    ///
+    /// 바깥을 누르면 닫혀야 하므로 대개 [`Ui::grab_input`]과 함께 쓴다.
     Popup,
+    /// 창 관리자를 아예 거치지 않는 전체화면 오버레이. 영역 선택.
+    ///
+    /// 창 관리자가 끼어들면 뜨는 애니메이션이나 작업 공간 전환이 선택
+    /// 동작에 섞인다. 화면을 얼려 놓고 그 위에서 고르는 UI 라 그 틈이
+    /// 있으면 안 된다.
+    Overlay,
+    /// 항상 위에 뜨고 작업 표시줄·Alt+Tab 에서 빠지는 창. 화면 고정(핀).
+    ///
+    /// 오버레이와 달리 창 관리자가 **관리해야 한다** — 작업 공간을 옮기면
+    /// 따라가야 하기 때문이다.
+    Pin,
+}
+
+/// 포인터 모양. 쓰는 것만 둔다 — 늘어나면 그때 더한다.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cursor {
+    /// 그 창의 기본값(대개 화살표).
+    Default,
+    /// 십자. 영역을 고를 때 모서리를 정확히 집을 수 있어야 한다.
+    Crosshair,
 }
 
 pub struct WindowOptions<'a> {
@@ -106,6 +134,36 @@ impl Ui {
     }
     pub fn size(&self, window: WindowId) -> (u32, u32) {
         self.inner.size(window)
+    }
+
+    /// 화면 좌표로 본 창의 자리와 크기.
+    ///
+    /// [`Self::size`]와 달리 **위치까지** 준다. 핀 창을 가운데를 유지하며
+    /// 키울 때처럼, 지금 어디에 있는지를 알아야 하는 자리가 있다.
+    pub fn window_rect(&self, window: WindowId) -> Rect {
+        self.inner.window_rect(window)
+    }
+
+    /// 포인터 모양을 바꾼다.
+    pub fn set_cursor(&mut self, window: WindowId, cursor: Cursor) {
+        self.inner.set_cursor(window, cursor);
+    }
+
+    /// 창 전체의 불투명도(0.0~1.0). 핀 창을 흐리게 둘 때 쓴다.
+    ///
+    /// X11 에서는 합성 관리자가 `_NET_WM_WINDOW_OPACITY` 를 읽어 처리한다 —
+    /// **합성 관리자가 없으면 아무 일도 일어나지 않는다.** Windows 는
+    /// 레이어드 창 속성이라 항상 듣는다.
+    pub fn set_opacity(&mut self, window: WindowId, value: f32) {
+        self.inner.set_opacity(window, value.clamp(0.0, 1.0));
+    }
+
+    /// 포인터를 화면의 그 자리로 옮긴다.
+    ///
+    /// 키보드만으로 영역을 고를 수 있게 하려고 둔다 — 화살표 키로 고르는
+    /// 동안 포인터가 따라가지 않으면 어디를 집고 있는지 보이지 않는다.
+    pub fn warp_pointer(&mut self, x: i32, y: i32) {
+        self.inner.warp_pointer(x, y);
     }
 
     /// 그 창의 그리기 버퍼. `present`로 올린다.
