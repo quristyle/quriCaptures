@@ -11,6 +11,7 @@
 ```
 quriCaptures/
   Cargo.toml              Rust 워크스페이스 하나 (Cargo.lock · target도 하나)
+  docs/                   아이콘 원본 — favicon_quri_capture.ico를 두 판이 같이 쓴다
   scripts/check-windows.sh
   shared/                 ── 두 OS 공용 · 13,198줄 ──
     qc-core/              OS를 모르는 코드만 — 설정·로그·IPC·인코딩·위젯·글꼴
@@ -64,6 +65,45 @@ quriCaptures/
 
 캡처 본체는 합치지 않았다. WGC·DXGI·트레이·전역 단축키는 진짜로 OS마다
 다른 일이라 공유해서 얻을 것이 적다.
+
+## 배포
+
+`v*` 태그를 푸시하면 [release.yml](.github/workflows/release.yml)이 설치 파일을
+만들어 GitHub Release 에 붙이고, 회사 소개 사이트의 `/ko/downloads` 가 그것을
+싣도록 배포를 깨운다.
+
+```
+git tag v1.2.0 && git push origin v1.2.0
+```
+
+| 만드는 것 | 대상 |
+|---|---|
+| `quriCapture-1.2.0-windows-x64.zip` | Windows 10/11 x64 (정적 CRT — 재배포 패키지 불필요) |
+| `quricapture_1.2.0_ubuntu24_amd64.deb` | Ubuntu 24.04 x64 — `sudo apt install ./파일.deb` |
+| `quriCapture-1.2.0-ubuntu24-amd64.tar.gz` | sudo 없이 홈에만 — 풀고 `./install.sh` |
+| `SHA256SUMS.txt` | |
+
+리눅스 패키지는 [quriCapture_ubuntu/packaging/build_deb.sh](quriCapture_ubuntu/packaging/build_deb.sh)가
+만든다. 손으로 확인하려면 `cargo build --release` 뒤에 버전을 주고 부르면 된다.
+
+```bash
+bash quriCapture_ubuntu/packaging/build_deb.sh 1.2.0
+```
+
+사이트 쪽은 **빌드하지 않고 내려받기만 한다.** `quristyle/Funeralv2` 의
+`deploy.yml` 에 있는 `fetch-capture` 잡이 최신 Release 자산을 가져와 웹
+이미지에 굽는다. 이 저장소의 빌드가 깨져도 사이트 배포는 직전 릴리스를
+계속 싣고 돈다.
+
+그 연결에는 토큰이 하나 필요하다.
+
+| 시크릿 | 어디에 | 무엇 |
+|---|---|---|
+| `SITE_DISPATCH_TOKEN` | 이 저장소 | Funeralv2 에 `contents:write` 가 있는 PAT. 릴리스 뒤 저쪽 배포를 깨운다 |
+| `CAPTURE_READ_TOKEN` | Funeralv2 | 이 저장소가 **비공개일 때만** 필요한 `contents:read` PAT |
+
+`SITE_DISPATCH_TOKEN` 이 없어도 릴리스는 성공한다 — 사이트가 다음 `main`
+푸시 때 갱신될 뿐이다.
 
 ---
 

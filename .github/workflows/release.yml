@@ -1,0 +1,263 @@
+name: release
+
+# 태그(v*)를 푸시하면 OS 별 설치 파일을 만들어 GitHub Release 에 첨부하고,
+# 회사 사이트(quristyle/Funeralv2)의 /ko/downloads 가 새 버전을 싣도록
+# 배포를 깨운다.
+#
+# 수동 실행(workflow_dispatch)도 되며, 이 경우 버전은 0.0.0-dev 로 붙고
+# Release 도 dispatch 도 하지 않는다 — 빌드가 되는지만 본다.
+#
+# 만드는 것 (사이트의 다운로드 화면이 이 이름으로 자산을 찾는다)
+#
+#   quriCapture-<ver>-windows-x64.zip                Windows 10/11 x64
+#   quricapture_<ver>_ubuntu24_amd64.deb             Ubuntu 24.04 x64
+#   quriCapture-<ver>-ubuntu24-amd64.tar.gz
+#   SHA256SUMS.txt
+#
+#
+# ── 왜 Windows 는 C++ 를 빌드하나 ────────────────────────────
+#
+# 편집기는 Rust 로 두 OS 공용(shared/quri-editor)을 만들어 두었지만
+# **Windows 에서 실제로 돌려 본 적이 없다** (docs/ARCHITECTURE.md §10.9).
+# 캡처 본체는 어차피 C++ 뿐이다. 그래서 Windows 산출물은 quriCapture_win
+# 전체를 CMake 로 빌드해 넣는다. Rust 편집기는 교차 타입 검사만 돌려
+# 깨지지 않았는지 확인한다(check-windows 잡).
+#
+# C++ 는 정적 CRT(/MT)로 링크하므로 받는 사람이 VC++ 재배포 패키지를
+# 따로 깔지 않아도 된다 — zip 을 풀면 바로 실행된다.
+#
+#
+# ── 왜 리눅스는 ubuntu24 하나인가 ────────────────────────────
+#
+# 순수 Rust 라 시스템 개발 패키지를 쓰지 않고, 링크하는 것은 glibc 와
+# libgcc 뿐이다. 그래도 glibc 는 **빌드한 곳 이상**을 요구하므로 파일
+# 이름에 배포판을 남긴다. 더 낮은 배포판 수요가 생기면 ubuntu22 러너를
+# 매트릭스에 더하면 된다 — packaging/build_deb.sh 가 /etc/os-release 를
+# 보고 이름과 Depends 를 정한다.
+#
+# arm64 는 넣지 않았다. 이 프로그램은 데스크톱에서 쓰는 도구이고
+# arm64 데스크톱을 쓰는 곳이 아직 없다.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  # ---------------------------------------------------------------- Windows
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 버전 결정
+        id: ver
+        shell: bash
+        run: |
+          case "$GITHUB_REF_NAME" in
+            v*) echo "v=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT" ;;
+            *)  echo "v=0.0.0-dev"            >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: 빌드 (MSVC / Release)
+        shell: bash
+        working-directory: quriCapture_win
+        # 러너에 VS2022 와 Windows SDK 가 이미 있다. 쓰는 것이 d3d11·dxgi·
+        # windowscodecs 처럼 전부 SDK 에 든 것뿐이라 더 깔 것이 없다.
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          cmake --build build --config Release --parallel
+
+      - name: 압축
+        shell: pwsh
+        env:
+          VER: ${{ steps.ver.outputs.v }}
+        run: |
+          $stage = "stage/quriCapture-$env:VER-windows-x64"
+          New-Item -ItemType Directory -Force $stage, dist | Out-Null
+
+          # 넷이 **같은 폴더**에 있어야 한다. 서로를 자기 옆에서 찾는다.
+          foreach ($exe in 'quriCapture','quriEditor','quriWatchdog','qc_capture_test') {
+            Copy-Item "quriCapture_win/build/Release/$exe.exe" $stage
+          }
+          Copy-Item 'quriCapture_win/README.md' "$stage/README.md"
+
+          # 압축을 풀자마자 무엇을 해야 하는지 알려 준다. 본문을 여기
+          # 적지 않고 파일로 둔 것은, YAML 블록 안의 PowerShell 히어독이
+          # 들여쓰기 규칙 두 개(YAML·PowerShell)를 동시에 만족해야 해서
+          # 고칠 때마다 깨지기 때문이다.
+          Copy-Item 'quriCapture_win/packaging/README-배포.txt' "$stage/설치.txt"
+
+          Compress-Archive -Path "$stage/*" `
+            -DestinationPath "dist/quriCapture-$env:VER-windows-x64.zip"
+          Get-ChildItem dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/*
+
+  # ----------------------------------------------------------------- Ubuntu
+  linux-ubuntu24:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 버전 결정
+        id: ver
+        run: |
+          case "$GITHUB_REF_NAME" in
+            v*) echo "v=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT" ;;
+            *)  echo "v=0.0.0-dev"            >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: 버전을 Cargo.toml 에 박기
+        # 파일 이름만 태그를 따르고 `quriCapture --version` 은 0.1.0 을
+        # 말하면, 사용자가 신고한 버전과 받은 파일이 어긋난다. 워크스페이스
+        # 버전을 태그로 맞춘 뒤 빌드한다.
+        #
+        # 0.0.0-dev 는 semver 가 아니라 cargo 가 거절하므로 건드리지 않는다
+        # (수동 실행은 빌드가 되는지만 보는 용도다).
+        env:
+          VER: ${{ steps.ver.outputs.v }}
+        run: |
+          if [ "$VER" != "0.0.0-dev" ]; then
+            sed -i "0,/^version = \".*\"$/s//version = \"$VER\"/" Cargo.toml
+            grep -m1 '^version' Cargo.toml
+          fi
+
+      - name: 빌드
+        # 시스템 개발 패키지가 필요 없다 - apt 로 깔 것이 하나도 없다.
+        run: cargo build --release
+
+      - name: 테스트
+        # 릴리스로 나가는 코드는 테스트를 통과한 것이어야 한다. 캡처는
+        # X 서버가 없으면 못 도는 부분이 있지만, 테스트는 전부 순수 로직이다.
+        run: cargo test --workspace
+
+      - name: 편집기 Windows 쪽이 깨지지 않았는지
+        # 두 OS 공용 세 크레이트의 타입 검사. 링크하지 않으므로 몇 초면 끝난다.
+        # 여기서 걸러 두면 Windows 머신 없이도 공용 층이 성립함을 보장한다.
+        run: ./scripts/check-windows.sh
+
+      - name: 패키징 (.deb / .tar.gz)
+        # 파일 이름과 Depends 는 스크립트가 /etc/os-release 를 보고 정한다 → ubuntu24
+        run: bash quriCapture_ubuntu/packaging/build_deb.sh "${{ steps.ver.outputs.v }}"
+
+      - name: 만들어진 것 확인
+        # 이름 규칙이 어긋나면 사이트의 다운로드 화면이 자산을 못 찾는다.
+        # 로그에 남겨 두면 릴리스 후에 확인하지 않아도 된다.
+        run: ls -lh dist/
+
+      - name: 설치해 보기
+        # .deb 가 실제로 설치되는지 본다. 러너에는 X 서버가 없어 실행은 못
+        # 하지만, 파일 배치 · 심볼릭 링크 · postinst 는 여기서 걸린다.
+        #
+        # --version 은 창을 열지 않으므로 X 없이도 돈다. 이것이 통하면
+        # /usr/bin 링크로 실행했을 때 형제를 제대로 찾는다는 뜻이다
+        # (current_exe() 가 /proc/self/exe 를 읽어 링크를 따라간다).
+        run: |
+          sudo apt-get install -y ./dist/quricapture_*_ubuntu24_amd64.deb
+          quriCapture --version
+          quriEditor --version
+          test -x /usr/lib/quricapture/quriWatchdog
+          test -f /usr/share/applications/quriCapture.desktop
+          test -f /usr/share/icons/hicolor/48x48/apps/quriCapture.png
+          sudo apt-get remove -y quricapture
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu24-amd64
+          path: dist/*
+
+  # ---------------------------------------------------------------- Release
+  release:
+    needs: [windows, linux-ubuntu24]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: 체크섬 생성
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          files: dist/*
+          generate_release_notes: true
+          body: |
+            ## 설치
+
+            **Windows 10/11 x64**
+
+            `quriCapture-<버전>-windows-x64.zip` 을 풀고 `quriCapture.exe` 를
+            실행하면 트레이 아이콘으로 들어간다. 정적 CRT 로 링크했으므로
+            Visual C++ 재배포 패키지는 필요 없다.
+
+            네 실행 파일은 **같은 폴더**에 두어야 한다 — 서로를 자기 옆에서 찾는다.
+
+            **Ubuntu 24.04 x64**
+
+            ```
+            sudo apt install ./quricapture_<버전>_ubuntu24_amd64.deb
+            quriCapture
+            ```
+
+            sudo 없이 홈에만 넣으려면 `.tar.gz` 를 풀고 `./install.sh`.
+
+            > X11 세션에서만 동작한다. Wayland 세션에서는 Xwayland 위의 창만
+            > 보인다 (`echo $XDG_SESSION_TYPE` 으로 확인).
+            >
+            > 트레이 아이콘이 안 보이면 GNOME [확장] 앱에서
+            > **Ubuntu AppIndicators** 를 켠다.
+            >
+            > 이 빌드는 ubuntu24 에서 만들었다. 더 낮은 배포판에서는 glibc 가
+            > 맞지 않아 실행되지 않는다(그 반대는 된다).
+
+            ---
+
+            설치하자마자 트레이에 뜨고, `Super+Shift+S` 로 영역을 고른다.
+            로그인할 때 자동 실행은 트레이 메뉴의 **설정…** 에서 켠다 —
+            설치만으로 켜지 않는 것은, 전역 단축키를 말없이 가져가지 않기
+            위해서다.
+
+      # 사이트(quristyle/Funeralv2)의 배포를 깨운다.
+      #
+      # 이것이 없으면 새 버전이 Release 에는 올라가도 /ko/downloads 는 다음
+      # main 푸시까지 옛 파일을 내려 준다. 저쪽 deploy 워크플로가 이 신호를
+      # 받아 최신 Release 자산을 내려받아 웹 이미지에 굽는다.
+      #
+      # 토큰이 없으면 조용히 넘어간다 — 릴리스 자체는 이미 끝났고, 사이트
+      # 갱신이 늦는다고 해서 릴리스를 실패로 표시하면 읽는 사람이
+      # "배포가 안 됐다" 로 오해한다.
+      #
+      #   SITE_DISPATCH_TOKEN   Funeralv2 에 contents:write 가 있는 PAT
+      - name: 사이트 배포 깨우기
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
+          VER: ${{ github.ref_name }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "SITE_DISPATCH_TOKEN 이 없다. 사이트는 다음 main 푸시 때 갱신된다."
+            exit 0
+          fi
+          code=$(curl -sS -o /tmp/dispatch.json -w '%{http_code}' \
+            -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $TOKEN" \
+            https://api.github.com/repos/quristyle/Funeralv2/dispatches \
+            -d "{\"event_type\":\"quricapture-released\",\"client_payload\":{\"tag\":\"$VER\"}}")
+          echo "dispatch: HTTP $code"
+          cat /tmp/dispatch.json
+          # 204 가 정상이다. 그 밖이면 로그에 남기되 릴리스는 성공으로 둔다.
+          [ "$code" = "204" ] || echo "사이트를 깨우지 못했다. 저쪽에서 수동 실행할 것." >&2

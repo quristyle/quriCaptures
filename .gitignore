@@ -1,1 +1,4 @@
+# 빌드 산출물. 워크스페이스는 저장소 루트 하나라 둘 다 여기 생긴다.
 target/
+# packaging/build_deb.sh 와 릴리스 CI 가 설치 파일을 떨어뜨리는 자리.
+dist/

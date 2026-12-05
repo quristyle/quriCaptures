@@ -403,6 +403,16 @@ xdg-desktop-portal을 거치므로 **평소에 보던 그 파일 선택 창**이
 두어도 대화상자가 뜬다.** 편집 창에는 트레이 알림이 없어서 그 대화상자가 유일한
 알림 수단이고, 이것까지 막으면 저장된 줄 알고 창을 닫아 편집 내용을 잃는다.
 
+### 트레이 아이콘
+
+아이콘 원본은 저장소 루트의 `docs/favicon_quri_capture.ico` 하나이고, 트레이
+아이콘·창 아이콘·아이콘 테마의 PNG가 전부 여기서 나온다. Windows 판도 같은
+파일을 가리킨다.
+
+**밝기를 손대지 않는다.** 거의 검정인 몸통에 흰 꺾쇠가 들어간 모양이라,
+어두운 패널에서는 꺾쇠가 밝은 패널에서는 몸통이 읽힌다 — 양쪽 다 그대로
+보인다.
+
 ## 빌드
 
 Rust 1.75 이상만 있으면 된다. **시스템 개발 패키지가 하나도 필요 없다** —
@@ -469,6 +479,36 @@ cargo build --release -p quri-editor
 `quriCapture` 본체와 워치독은 이 검사에 들어가지 않는다. X11과 D-Bus에
 바로 묶여 있고, Windows 대응은 `quriCapture_win`(C++)이 따로 맡는다.
 
+### 배포 패키지 만들기
+
+```bash
+cargo build --release
+bash quriCapture_ubuntu/packaging/build_deb.sh 1.2.0
+```
+
+`dist/` 에 둘이 생긴다.
+
+| 파일 | 쓰임 |
+|---|---|
+| `quricapture_1.2.0_ubuntu24_amd64.deb` | `sudo apt install ./파일.deb` — 주력 |
+| `quriCapture-1.2.0-ubuntu24-amd64.tar.gz` | sudo 없이 홈에만. 풀고 `./install.sh` |
+
+`.deb` 는 네 실행 파일을 `/usr/lib/quricapture/` 에 넣고 `/usr/bin` 에는
+`quriCapture` · `quriEditor` 링크만 건다. **넷이 같은 폴더에 있어야** 서로를
+찾는데, `current_exe()` 가 `/proc/self/exe` 를 읽어 링크를 따라가므로 링크로
+실행해도 문제없다. `quriWatchdog` 과 `qc-capture-test` 를 PATH 에 늘어놓지
+않는 것은, 사용자가 직접 부를 일이 없어서다.
+
+`Depends` 는 `libc6, libgcc-s1` 둘뿐이다. 순수 Rust 라 libX11 도 libcairo 도
+libdbus 도 링크하지 않는다. 파일 이름의 `ubuntu24` 는 의존성 때문이 아니라
+**glibc 하한** 때문이다 — 더 낮은 배포판에서는 실행되지 않는다.
+
+자동 실행은 설치만으로 켜지 않는다. 트레이 상주 프로그램을 설치하자마자
+띄우면 전역 단축키를 말없이 가져가게 된다 — 설정 창에서 사용자가 켠다.
+
+태그를 푸시했을 때 이것이 CI 에서 자동으로 도는 흐름은 저장소 루트의
+README 「배포」 절에 있다.
+
 ## 검증 도구 사용법
 
 ```bash
@@ -520,6 +560,8 @@ XComposite  창 하나 13.2ms (가려져 있어도 온전히)
 ```
 quriCaptures/
   Cargo.toml            워크스페이스 하나 — Cargo.lock·target도 하나
+  docs/
+    favicon_quri_capture.ico   아이콘 원본 한 벌 — 두 판이 같이 쓴다
   scripts/
     check-windows.sh    shared/ 세 크레이트의 Windows 타입 검사
   shared/               ── 두 OS 공용 (13,198줄) ──────────────────
@@ -528,6 +570,7 @@ quriCaptures/
       image.rs          CpuImage · Rect — 편집기와 전문이 함께 쓴다
       io/               인코딩 · 저장 큐 · 파일명 · 대화상자
       app/              설정 · 단축키 값 · 자동 실행 · 아이콘 · 인스턴스 잠금
+                        icon.rs — 위 .ico를 박아 넣고 크기별로 꺼낸다
       ipc/              전문 규약 + 전송로 (유닉스 소켓 / 명명 파이프)
       render/           색 · 테마 · 글꼴 · 위젯 · 픽셀 변환 (tiny-skia)
     qc-ui/              창·입력·픽셀 올리기 — 플랫폼이 갈리는 유일한 자리
@@ -559,6 +602,8 @@ quriCaptures/
         pin · history · settings_window · popup · notify · editor_client
       quri-watchdog/    quriWatchdog (감시 루프 전부)
       qc-capture-test/  캡처 코어 검증 CLI
+    packaging/
+      build_deb.sh      .deb · tar.gz 만들기 (릴리스 CI 가 부른다)
     scripts/            install.sh · uninstall.sh
     docs/ARCHITECTURE.md
   quriCapture_win/      ── Windows 캡처 (C++20 / CMake) ───────────
