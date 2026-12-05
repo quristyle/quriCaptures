@@ -58,6 +58,15 @@ quriCapture — 트레이에 상주하는 가벼운 화면 캡처
 /// 깃발만 올리고 메인 루프가 보게 한다.
 static TERMINATE: AtomicBool = AtomicBool::new(false);
 
+/// 종료 신호를 받았는지.
+///
+/// 메인 루프 말고도 봐야 하는 곳이 있다. 선택 오버레이와 팝업 메뉴는
+/// **자기 루프를 돌며 입력을 잡는다.** 그 동안 깃발을 보지 않으면
+/// 로그아웃이나 `systemctl stop` 이 사용자가 고를 때까지 밀린다.
+pub fn terminating() -> bool {
+    TERMINATE.load(Ordering::SeqCst)
+}
+
 extern "C" fn on_signal(_sig: libc::c_int) {
     TERMINATE.store(true, Ordering::SeqCst);
     // 메인 루프는 poll에서 자고 있다. 깃발만 올리면 다음에 무슨 일이
@@ -132,7 +141,7 @@ fn main() -> ExitCode {
         }
     };
 
-    app.run_until(|| TERMINATE.load(Ordering::SeqCst));
+    app.run_until(terminating);
 
     ExitCode::SUCCESS
 }

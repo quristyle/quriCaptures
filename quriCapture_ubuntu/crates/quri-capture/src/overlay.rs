@@ -182,6 +182,12 @@ impl Overlay {
 
         let waker = qc_core::common::Waker::new();
         loop {
+            // 종료 신호가 왔으면 고르는 중이라도 접는다. 입력을 잡고 있는
+            // 동안에는 우리가 보지 않으면 아무도 못 멈춘다.
+            if crate::terminating() {
+                qc_info!("종료 신호를 받아 선택을 접습니다");
+                return OverlayResult::Cancelled;
+            }
             let Some(event) = ui.poll_event() else {
                 match &waker {
                     Some(w) => ui.wait(w, Some(std::time::Duration::from_millis(50))),

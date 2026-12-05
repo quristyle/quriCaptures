@@ -94,6 +94,11 @@ pub fn run(
 
     let waker = qc_core::common::Waker::new();
     loop {
+        // 메뉴도 입력을 잡는다. 종료 신호가 오면 고르던 것을 버리고 접는다.
+        if crate::terminating() {
+            result = None;
+            break;
+        }
         let Some(event) = ui.poll_event() else {
             if let Some(w) = &waker {
                 ui.wait(w, Some(std::time::Duration::from_millis(50)));
