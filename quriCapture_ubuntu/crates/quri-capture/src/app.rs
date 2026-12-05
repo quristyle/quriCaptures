@@ -940,7 +940,10 @@ impl App {
                     HistoryAction::SaveAs(_) => self.save_as(&image),
                     HistoryAction::Pin(_) => {
                         let at = qc_ui::x11::pointer_position(&self.x11);
-                        if let Err(e) = self.pins.add(&mut self.ui, image, at) {
+                        // 이 핀은 히스토리 창에서 띄운 것이다. 닫힐 때
+                        // 히스토리를 다시 앞으로 올려 달라고 적어 둔다.
+                        let back = self.history_window.as_ref().map(|w| w.window());
+                        if let Err(e) = self.pins.add_from(&mut self.ui, image, at, back) {
                             self.notifier.warn("핀을 띄우지 못했습니다", &e);
                         }
                         self.refresh_tray();

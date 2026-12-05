@@ -569,27 +569,47 @@ fn blit_scaled(dst: &mut Pixmap, src: &Pixmap, dx: i32, dy: i32, dw: u32, dh: u3
 pub fn reveal_in_file_manager(path: &Path) {
     // 대부분의 데스크톱이 D-Bus의 FileManager1을 구현하지만, 없으면
     // xdg-open으로 폴더만 연다. 둘 다 없으면 조용히 넘어간다.
-    let parent = path.parent().unwrap_or(Path::new("."));
-    let uri = format!("file://{}", path.display());
-    let dbus = std::process::Command::new("dbus-send")
-        .args([
-            "--session",
-            "--dest=org.freedesktop.FileManager1",
-            "--type=method_call",
-            "/org/freedesktop/FileManager1",
-            "org.freedesktop.FileManager1.ShowItems",
-            &format!("array:string:{uri}"),
-            "string:",
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-    if matches!(dbus, Ok(s) if s.success()) {
-        return;
-    }
-    let _ = std::process::Command::new("xdg-open")
-        .arg(parent)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    //
+    // **`--print-reply` 가 꼭 있어야 한다.** 그게 없으면 `dbus-send` 는
+    // 메시지를 넣고 바로 빠져나오면서 **언제나 0** 을 돌려준다. 받을 쪽이
+    // 아예 없어도 성공으로 보이니 아래 대체 경로를 영영 타지 못하고,
+    // 사용자에게는 "눌러도 아무 일이 없는" 메뉴가 된다. 실제로 그랬다.
+    // 게다가 답을 기다리지 않으면 버스가 서비스를 띄우다 말기도 한다.
+    //
+    // 기다리는 일이니 **따로 떼어 보낸다.** 파일 관리자가 처음 뜨는 데
+    // 몇 초가 걸리는데, 그동안 메인 루프가 멈추면 창이 먹통처럼 보인다.
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        let parent = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let uri = format!("file://{}", path.display());
+        let dbus = std::process::Command::new("dbus-send")
+            .args([
+                "--session",
+                "--print-reply",
+                "--reply-timeout=10000",
+                "--dest=org.freedesktop.FileManager1",
+                "--type=method_call",
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1.ShowItems",
+                &format!("array:string:{uri}"),
+                "string:",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        if matches!(dbus, Ok(s) if s.success()) {
+            qc_debug!("파일 관리자에서 {} 를 보여 줍니다", path.display());
+            return;
+        }
+        qc_debug!("FileManager1 이 없습니다 — 폴더만 엽니다");
+        match std::process::Command::new("xdg-open")
+            .arg(&parent)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(_) => {}
+            Err(e) => qc_warn!("파일 위치를 열지 못했습니다 ({}): {e}", parent.display()),
+        }
+    });
 }

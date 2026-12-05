@@ -49,10 +49,23 @@ pub struct Pin {
     /// 이벤트에는 시각이 없고, 어차피 플랫폼마다 기준이 다르다.
     last_click: Option<Instant>,
     pub closed: bool,
+    /// 이 핀을 닫고 나서 앞으로 되돌릴 창.
+    ///
+    /// 핀은 창 관리자가 다루는 보통 창이라, 뜰 때 포커스를 가져간다.
+    /// 닫히면 창 관리자가 **자기 기준으로** 다음 창을 고르는데, 그게
+    /// 핀을 띄운 창이라는 보장이 없다. 히스토리에서 핀을 띄우고 Esc 로
+    /// 닫으면 히스토리가 남의 창 뒤로 밀려 내려갔다 — 그래서 어디서
+    /// 왔는지 적어 두고 직접 되돌린다.
+    return_to: Option<WindowId>,
 }
 
 impl Pin {
-    pub fn new(ui: &mut Ui, image: CpuImage, at: (i32, i32)) -> Result<Pin, String> {
+    pub fn new(
+        ui: &mut Ui,
+        image: CpuImage,
+        at: (i32, i32),
+        return_to: Option<WindowId>,
+    ) -> Result<Pin, String> {
         let source = pixels::image_to_pixmap(&image).ok_or("그림을 옮기지 못했습니다")?;
 
         // 너무 크면 화면을 다 덮는다. 처음부터 화면의 절반에 맞춰 줄여 연다.
@@ -76,6 +89,7 @@ impl Pin {
         let mut pin = Pin {
             window, size: (vw, vh), image, source,
             zoom, opacity: 1.0, drag: None, last_click: None, closed: false,
+            return_to,
         };
         pin.apply_opacity(ui);
         pin.redraw(ui);
@@ -283,7 +297,18 @@ pub struct PinBoard {
 
 impl PinBoard {
     pub fn add(&mut self, ui: &mut Ui, image: CpuImage, at: (i32, i32)) -> Result<(), String> {
-        let pin = Pin::new(ui, image, at)?;
+        self.add_from(ui, image, at, None)
+    }
+
+    /// `return_to` 창에서 띄운 핀. 닫힐 때 그 창을 다시 앞으로 올린다.
+    pub fn add_from(
+        &mut self,
+        ui: &mut Ui,
+        image: CpuImage,
+        at: (i32, i32),
+        return_to: Option<WindowId>,
+    ) -> Result<(), String> {
+        let pin = Pin::new(ui, image, at, return_to)?;
         self.pins.push(pin);
         Ok(())
     }
@@ -307,10 +332,20 @@ impl PinBoard {
             }
         }
         // 닫힌 것의 창을 치운다. Drop 으로 못 하는 것은 ui 가 필요해서다.
+        //
+        // 치운 **뒤에** 되돌린다. 핀이 아직 떠 있는 동안 올려 봐야 창
+        // 관리자가 핀이 사라지면서 포커스를 다시 옮긴다.
+        let mut back: Vec<WindowId> = Vec::new();
         for pin in self.pins.iter().filter(|p| p.closed) {
             pin.destroy(ui);
+            if let Some(w) = pin.return_to {
+                back.push(w);
+            }
         }
         self.pins.retain(|p| !p.closed);
+        for w in back {
+            ui.raise(w);
+        }
         action
     }
 
