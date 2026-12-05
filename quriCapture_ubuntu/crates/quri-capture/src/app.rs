@@ -1102,15 +1102,23 @@ impl App {
     }
 
     fn show_history(&mut self) {
-        if let Some(hw) = &mut self.history_window {
-            self.ui.show(hw.window());
+        // 이미 떠 있으면 앞으로 가져온다. show 만으로는 **이미 보이는 창에
+        // 아무 일도 일어나지 않아서**, 다른 창에 가려 있으면 눌러도 반응이
+        // 없는 것처럼 보인다.
+        if let Some(mut hw) = self.history_window.take() {
+            let id = hw.window();
             hw.rebuild(&self.history);
+            self.ui.show(id);
+            self.ui.raise(id);
             hw.redraw(&mut self.ui, &self.history, &self.fonts);
+            self.history_window = Some(hw);
             return;
         }
         match HistoryWindow::open(&mut self.ui, &self.history) {
             Ok(mut hw) => {
+                let id = hw.window();
                 hw.redraw(&mut self.ui, &self.history, &self.fonts);
+                self.ui.raise(id);
                 self.history_window = Some(hw);
             }
             Err(e) => self.notifier.error("최근 캡처를 열지 못했습니다", &e),
@@ -1119,12 +1127,16 @@ impl App {
 
     fn show_settings(&mut self) {
         if let Some(sw) = &self.settings_window {
-            self.ui.show(sw.window());
+            let id = sw.window();
+            self.ui.show(id);
+            self.ui.raise(id);
             return;
         }
         match SettingsWindow::open(&mut self.ui, &self.settings) {
             Ok(mut sw) => {
+                let id = sw.window();
                 sw.redraw(&mut self.ui, &self.fonts);
+                self.ui.raise(id);
                 self.settings_window = Some(sw);
             }
             Err(e) => self.notifier.error("설정 창을 열지 못했습니다", &e),

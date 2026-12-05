@@ -123,34 +123,45 @@ pub fn run(
             continue;
         };
 
-        // 안쪽인지는 **좌표로** 본다. 입력을 잡고 있으면 바깥에서 난 일도
-        // 우리 창 이름으로 올라오므로, 창 번호만 봐서는 가릴 수 없다.
-        let inside = |px: f32, py: f32| px >= 0.0 && py >= 0.0 && px < width && py < height;
+        // 메뉴 안인지 가리려면 **창 번호와 좌표를 함께** 봐야 한다.
+        //
+        // 포인터를 잡고 있으면(owner_events) 이벤트가 세 갈래로 온다.
+        //
+        //   메뉴 위       창 = 메뉴, 좌표 = 메뉴 기준      → 안
+        //   우리 다른 창  창 = 그 창, 좌표 = 그 창 기준    → 밖
+        //   남의 창       창 = 메뉴, 좌표 = 메뉴 기준(밖)  → 밖
+        //
+        // 좌표만 보면 가운데 갈래가 틀린다. 히스토리 창 위에서 움직인
+        // 좌표가 우연히 메뉴 크기 안에 들어오면 **엉뚱한 항목에 불이
+        // 들어온다.** 실제로 그렇게 보였다.
+        let inside = |w: WindowId, px: f32, py: f32| {
+            w == window && px >= 0.0 && py >= 0.0 && px < width && py < height
+        };
 
         match event {
             Event::Expose { .. } => redraw(ui, window, fonts, items, hover),
 
-            Event::MouseMove { x: px, y: py, .. } => {
-                let h = if inside(px, py) { item_at(items, px, py, width) } else { None };
+            Event::MouseMove { window: w, x: px, y: py, .. } => {
+                let h = if inside(w, px, py) { item_at(items, px, py, width) } else { None };
                 if h != hover {
                     hover = h;
                     redraw(ui, window, fonts, items, hover);
                 }
             }
 
-            Event::MouseDown { x: px, y: py, .. } => {
-                if !inside(px, py) {
+            Event::MouseDown { window: w, x: px, y: py, .. } => {
+                if !inside(w, px, py) {
                     break; // 바깥을 눌렀다 = 취소
                 }
                 pressed_inside = true;
             }
 
-            Event::MouseUp { x: px, y: py, .. } => {
+            Event::MouseUp { window: w, x: px, y: py, .. } => {
                 // 메뉴를 연 그 클릭의 뗌이면 무시한다.
                 if !pressed_inside && opened.elapsed() < Duration::from_millis(300) {
                     continue;
                 }
-                if inside(px, py) {
+                if inside(w, px, py) {
                     result = item_at(items, px, py, width);
                 }
                 break;
