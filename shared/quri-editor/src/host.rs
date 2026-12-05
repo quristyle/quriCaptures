@@ -271,6 +271,12 @@ impl Host {
                         if let Err(e) = w.open_image(ui, image, &title) {
                             qc_warn!("탭을 열지 못했습니다: {e}");
                         }
+                        // 두 번째 캡처부터는 창이 이미 있다. 앞으로 끌어내지
+                        // 않으면 **다른 창 뒤에서 탭만 늘어난다** — 찍었는데
+                        // 아무 일도 안 일어난 것처럼 보인다.
+                        let id = w.window();
+                        ui.show(id);
+                        ui.raise(id);
                     }
                 }
                 other => qc_warn!("처리하지 않는 전문입니다: {other:?}"),

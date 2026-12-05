@@ -48,6 +48,8 @@ impl SurfaceImpl {
 
 struct Entry {
     surface: crate::Surface,
+    /// 창 관리자가 관리하는 창인지. 올리는 방법이 갈린다.
+    managed: bool,
 }
 
 pub struct Backend {
@@ -87,6 +89,12 @@ impl Backend {
             WindowKind::TrayIcon => CoreKind::TrayIcon,
         };
         let win = winmod::create(&self.x11, CoreOpts::new(kind, opts.rect, opts.title))?;
+        // override-redirect 로 만든 것(오버레이·팝업·트레이)은 창 관리자가
+        // 모른다. 나머지는 관리 대상이다.
+        let managed = !matches!(
+            opts.kind,
+            WindowKind::Overlay | WindowKind::Popup | WindowKind::TrayIcon
+        );
         let surface = crate::x11::Surface::new(
             self.x11.clone(),
             win,
@@ -95,7 +103,7 @@ impl Backend {
         )?;
         self.windows.insert(
             win as u64,
-            Entry { surface: crate::Surface { inner: SurfaceImpl { inner: surface } } },
+            Entry { surface: crate::Surface { inner: SurfaceImpl { inner: surface } }, managed },
         );
         Ok(WindowId(win as u64))
     }
@@ -114,13 +122,52 @@ impl Backend {
         }
     }
 
+    /// 창을 앞으로 가져온다.
+    ///
+    /// 창 관리자가 관리하는 창은 **우리가 직접 올리면 안 된다.** 스택을
+    /// 직접 건드려도 mutter 는 자기 기준으로 다시 정리하고(그래서 다음
+    /// 캡처에서 편집 창이 안 올라왔다), `set_input_focus` 로 포커스를
+    /// 빼앗으면 창 관리자가 아는 것과 어긋나 **다른 창을 눌러도 계속 위에
+    /// 떠 있는** 창이 된다. 둘 다 실제로 그렇게 났다.
+    ///
+    /// 그래서 EWMH 로 **부탁한다** — `_NET_ACTIVE_WINDOW`. 창 관리자가
+    /// 올리고 포커스를 주고 작업 공간까지 맞춰 준다.
+    ///
+    /// override-redirect 창(오버레이·팝업·트레이)은 반대다. 창 관리자가
+    /// 아예 모르므로 우리가 직접 해야 한다.
     pub fn raise(&mut self, window: WindowId) {
+        let w = window.0 as u32;
+        let managed = self.windows.get(&window.0).is_some_and(|e| e.managed);
+
+        if managed {
+            use x11rb::protocol::xproto::{ClientMessageEvent, CLIENT_MESSAGE_EVENT};
+            let ev = ClientMessageEvent {
+                response_type: CLIENT_MESSAGE_EVENT,
+                format: 32,
+                sequence: 0,
+                window: w,
+                type_: self.x11.atoms._NET_ACTIVE_WINDOW,
+                // [출처, 시각, 지금 활성 창]. 출처 1 = 보통 프로그램.
+                // 0(옛 방식)으로 보내면 mutter 가 "집중 훔치기 방지"로
+                // 무시하고 작업 표시줄만 깜빡인다.
+                data: [1, x11rb::CURRENT_TIME, 0, 0, 0].into(),
+            };
+            let _ = self.x11.conn.send_event(
+                false,
+                self.x11.root,
+                EventMask::SUBSTRUCTURE_NOTIFY | EventMask::SUBSTRUCTURE_REDIRECT,
+                ev,
+            );
+            let _ = self.x11.conn.flush();
+            return;
+        }
+
         let _ = self.x11.conn.configure_window(
-            window.0 as u32,
+            w,
             &x11rb::protocol::xproto::ConfigureWindowAux::new()
                 .stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
         );
-        winmod::focus(&self.x11, window.0 as u32);
+        winmod::focus(&self.x11, w);
     }
 
     pub fn set_title(&mut self, window: WindowId, title: &str) {

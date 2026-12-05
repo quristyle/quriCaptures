@@ -409,7 +409,13 @@ impl HistoryWindow {
         if y < HEADER_H {
             return None;
         }
-        let gy = y - HEADER_H + self.scroll;
+        // 그리는 쪽은 HEADER_H + GAP 에서 첫 줄을 시작한다(redraw 참고).
+        // 여기서 GAP 을 빼먹으면 눌리는 자리가 칸보다 12px 위로 밀려,
+        // 칸 아래쪽을 눌러도 아무 일이 없다.
+        let gy = y - HEADER_H - GAP + self.scroll;
+        if gy < 0.0 {
+            return None;
+        }
         let col = ((x - GAP) / (CELL_W + GAP)).floor();
         let row = (gy / (CELL_H + GAP)).floor();
         if col < 0.0 || row < 0.0 || col >= self.columns as f32 {
