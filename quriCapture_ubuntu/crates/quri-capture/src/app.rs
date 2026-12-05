@@ -71,6 +71,10 @@ pub struct App {
     waker: Waker,
     ipc: Option<Server>,
 
+    /// 우리가 직접 꽂은 트레이 아이콘. 이게 있으면 왼쪽 클릭 한 번이
+    /// 바로 영역 선택이 된다.
+    xembed_tray: Option<crate::tray_xembed::XembedTray>,
+    /// 위가 안 될 때 쓰는 StatusNotifierItem. 둘 중 하나만 뜬다.
     tray: Option<ksni::blocking::Handle<QuriTray>>,
     tray_rx: Receiver<TrayCommand>,
 
@@ -148,6 +152,7 @@ impl App {
             hotkeys,
             waker,
             ipc,
+            xembed_tray: None,
             tray: None,
             tray_rx,
             history: HistoryStore::new(),
@@ -176,6 +181,15 @@ impl App {
 
     fn start_tray(&mut self, tx: std::sync::mpsc::Sender<TrayCommand>) {
         use ksni::blocking::TrayMethods;
+
+        // 먼저 우리가 직접 꽂아 본다. 그래야 왼쪽 클릭 한 번이 바로
+        // 동작한다 — StatusNotifierItem 으로 가면 그 정책을 데스크톱이
+        // 쥔다(tray_xembed.rs 머리말).
+        if let Some(t) = crate::tray_xembed::XembedTray::try_dock(&mut self.ui) {
+            self.xembed_tray = Some(t);
+            return;
+        }
+
         let tray = QuriTray::new(tx, self.waker.clone(), self.tray_state());
 
         // `assume_sni_available(true)`가 핵심이다.
@@ -678,6 +692,8 @@ impl App {
             // 유휴 반납도 깨어나야 일어난다. 마지막 캡처 뒤 한 번만
             // 깨면 되므로 주기적으로 도는 타이머를 따로 두지 않는다.
             self.capture.idle_release_at(IDLE_RELEASE),
+            // 트레이 한 번 클릭이 확정될 시각.
+            self.xembed_tray.as_ref().and_then(|t| t.pending_at()),
         ]
         .into_iter()
         .flatten()
@@ -699,6 +715,61 @@ impl App {
             }
         }
         self.capture.release_idle_resources(IDLE_RELEASE);
+
+        // 두 번째 클릭을 기다리던 시간이 지났으면 한 번 클릭으로 친다.
+        if let Some(mut tray) = self.xembed_tray.take() {
+            let cmd = tray.tick();
+            self.xembed_tray = Some(tray);
+            if let Some(cmd) = cmd {
+                self.on_tray_command(cmd);
+            }
+        }
+    }
+
+    /// 우리가 그리는 트레이 메뉴. XEmbed 로 꽂았을 때만 쓴다 —
+    /// StatusNotifierItem 쪽은 데스크톱이 그려 준다.
+    fn show_tray_menu(&mut self) {
+        use crate::popup::Item;
+        let s = &self.settings;
+        let on = |b: bool| if b { "● " } else { "○ " };
+        let items = vec![
+            Item::new("영역 선택").accel(&s.hotkey_region.format()),
+            Item::new("모니터 전체").accel(&s.hotkey_monitor.format()),
+            Item::new("활성 창").accel(&s.hotkey_window.format()),
+            Item::new("직전 영역 다시").accel(&s.hotkey_repeat.format()).enabled(self.last_region.is_some()),
+            Item::sep(),
+            Item::new(format!("{}클립보드로 복사", on(s.copy_to_clipboard))),
+            Item::new(format!("{}파일로 저장", on(s.save_to_file))),
+            Item::new(format!("{}캡처 후 편집 창 열기", on(s.open_editor))),
+            Item::new(format!("{}캡처를 화면에 고정", on(s.pin_capture))),
+            Item::sep(),
+            Item::new(format!("최근 캡처 ({}장)", self.history.len())),
+            Item::new(format!("핀 모두 닫기 ({}개)", self.pins.len())).enabled(self.pins.len() > 0),
+            Item::new("저장 폴더 열기"),
+            Item::new("설정…"),
+            Item::sep(),
+            Item::new("종료"),
+        ];
+        let at = self.ui.pointer_position();
+        let fonts = self.fonts.clone();
+        let picked = crate::popup::run(&mut self.ui, &fonts, &items, at);
+        let cmd = match picked {
+            Some(0) => TrayCommand::Capture { mode: CaptureMode::Region, from_menu: true },
+            Some(1) => TrayCommand::Capture { mode: CaptureMode::Monitor, from_menu: true },
+            Some(2) => TrayCommand::Capture { mode: CaptureMode::Window, from_menu: true },
+            Some(3) => TrayCommand::Capture { mode: CaptureMode::Repeat, from_menu: true },
+            Some(5) => TrayCommand::ToggleClipboard,
+            Some(6) => TrayCommand::ToggleSaveFile,
+            Some(7) => TrayCommand::ToggleEditor,
+            Some(8) => TrayCommand::ToggleFlag,
+            Some(10) => TrayCommand::ShowHistory,
+            Some(11) => TrayCommand::CloseAllPins,
+            Some(12) => TrayCommand::OpenSaveFolder,
+            Some(13) => TrayCommand::ShowSettings,
+            Some(15) => TrayCommand::Quit,
+            _ => return,
+        };
+        self.on_tray_command(cmd);
     }
 
     // --- 창 층에서 올라온 일 ---
@@ -736,6 +807,20 @@ impl App {
         }
 
         let window = event.window();
+
+        // 트레이 아이콘 (우리가 직접 꽂았을 때만 있다)
+        if let Some(mut tray) = self.xembed_tray.take() {
+            let cmd = tray.handle_event(&mut self.ui, &event);
+            let ours = tray.window() == window;
+            self.xembed_tray = Some(tray);
+            if let Some(cmd) = cmd {
+                self.on_tray_command(cmd);
+                return;
+            }
+            if ours {
+                return;
+            }
+        }
 
         // 핀
         if self.pins.owns(window) {
@@ -977,6 +1062,7 @@ impl App {
                 self.persist_toggle();
             }
             TrayCommand::ShowHistory => self.show_history(),
+            TrayCommand::ShowTrayMenu => self.show_tray_menu(),
             TrayCommand::CloseAllPins => {
                 self.pins.close_all(&mut self.ui);
                 self.refresh_tray();
@@ -1111,6 +1197,13 @@ impl App {
 
     fn shutdown(&mut self) {
         qc_info!("종료합니다");
+
+        // 0. 트레이에서 아이콘을 뺀다. 우리가 꽂은 것이라 우리가 빼야
+        //    패널에 빈 자리가 남지 않는다.
+        if let Some(t) = self.xembed_tray.take() {
+            t.destroy(&mut self.ui);
+            self.ui.flush();
+        }
 
         // 1. 워치독에게 "일부러 끝낸 것"이라고 알린다. 이게 없으면 3초 뒤에
         //    다시 띄운다.

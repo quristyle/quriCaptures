@@ -34,6 +34,12 @@ pub enum WindowKind {
     Pin,
     /// 제목 표시줄이 있지만 크기를 바꿀 수 없는 대화상자.
     Dialog,
+    /// 시스템 트레이에 꽂을 아이콘 창(XEmbed).
+    ///
+    /// 창 관리자에게 아무것도 알리지 않는다 — 이 창의 부모는 루트가 아니라
+    /// **트레이 주인**이 된다. 보여 주는 것도 그쪽이 정하므로 map 하지
+    /// 않는다(`_XEMBED_INFO` 의 MAPPED 비트로 알린다).
+    TrayIcon,
 }
 
 pub struct WindowOptions<'a> {
@@ -108,6 +114,21 @@ pub fn create(x11: &SharedX11, opts: WindowOptions<'_>) -> Result<Window, String
     );
 
     match opts.kind {
+        // 트레이 아이콘은 창 관리자 몫이 아니다. 위에서 건 WM_PROTOCOLS 도
+        // 뜻이 없지만, 있다고 해로울 것은 없어 그대로 둔다.
+        WindowKind::TrayIcon => {
+            // [버전, 플래그]. 플래그 1 = XEMBED_MAPPED — 꽂자마자 보여 달라.
+            // 이 속성이 없으면 트레이 주인이 꽂아 주지 않는다.
+            let xembed_info = x11
+                .conn
+                .intern_atom(false, b"_XEMBED_INFO")
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|r| r.atom);
+            if let Some(a) = xembed_info {
+                let _ = x11.conn.change_property32(PropMode::REPLACE, window, a, a, &[0, 1]);
+            }
+        }
         WindowKind::Overlay => {
             set_window_type(x11, window, x11.atoms._NET_WM_WINDOW_TYPE_DOCK);
             // 합성 관리자에게 "이 창이 떠 있는 동안 합성을 꺼도 된다"고 알린다.

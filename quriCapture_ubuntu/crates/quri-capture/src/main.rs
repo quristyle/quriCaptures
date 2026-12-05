@@ -21,6 +21,7 @@ mod pin;
 mod popup;
 mod settings_window;
 mod tray;
+mod tray_xembed;
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};

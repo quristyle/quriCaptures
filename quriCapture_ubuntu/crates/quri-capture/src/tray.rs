@@ -38,6 +38,8 @@ pub enum TrayCommand {
     ToggleEditor,
     ToggleFlag,
     ShowHistory,
+    /// 우리가 그리는 트레이 메뉴를 띄운다 (XEmbed 로 꽂았을 때만).
+    ShowTrayMenu,
     CloseAllPins,
     ShowSettings,
     OpenSaveFolder,

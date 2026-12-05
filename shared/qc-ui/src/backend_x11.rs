@@ -84,6 +84,7 @@ impl Backend {
             WindowKind::Popup => CoreKind::Overlay,
             WindowKind::Overlay => CoreKind::Overlay,
             WindowKind::Pin => CoreKind::Pin,
+            WindowKind::TrayIcon => CoreKind::TrayIcon,
         };
         let win = winmod::create(&self.x11, CoreOpts::new(kind, opts.rect, opts.title))?;
         let surface = crate::x11::Surface::new(

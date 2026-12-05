@@ -306,6 +306,9 @@ impl Backend {
                 WS_POPUP,
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
             ),
+            // 트레이 아이콘은 Windows 에서 창이 아니다. 이 창은 보여 주지
+            // 않고 Shell_NotifyIcon 의 콜백 메시지만 받는다.
+            WindowKind::TrayIcon => (CLASS_POPUP, WS_POPUP, WS_EX_TOOLWINDOW),
         };
         let r = opts.rect;
         let (x, y) = if r.left == 0 && r.top == 0 && opts.kind == WindowKind::Normal {
