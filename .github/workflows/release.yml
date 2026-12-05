@@ -65,11 +65,28 @@ jobs:
       - name: 빌드 (MSVC / Release)
         shell: bash
         working-directory: quriCapture_win
-        # 러너에 VS2022 와 Windows SDK 가 이미 있다. 쓰는 것이 d3d11·dxgi·
-        # windowscodecs 처럼 전부 SDK 에 든 것뿐이라 더 깔 것이 없다.
+        # 러너에 Visual Studio 와 Windows SDK 가 이미 있다. 쓰는 것이
+        # d3d11·dxgi·windowscodecs 처럼 전부 SDK 에 든 것뿐이라 더 깔 것이 없다.
+        #
+        # **제너레이터를 고정하지 않는다.** 처음에 `-G "Visual Studio 17 2022"`
+        # 로 박았다가 깨졌다 — windows-latest 가 windows-2025-vs2026 으로
+        # 올라가면서 VS2022 가 사라졌고, CMake 가 "could not find any instance
+        # of Visual Studio" 로 멈췄다. Windows 에서 CMake 의 기본 제너레이터는
+        # **깔려 있는 가장 새 Visual Studio** 라, 비워 두면 이미지가 올라가도
+        # 따라간다.
+        #
+        # CMakePresets.json 은 VS2022 로 고정돼 있지만 그쪽은 개발 PC 용이고
+        # 여기서는 쓰지 않는다.
         run: |
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          cmake -S . -B build -A x64
           cmake --build build --config Release --parallel
+
+      - name: 무엇으로 빌드했는지 남기기
+        # 이미지가 바뀌면 컴파일러도 바뀐다. 다음에 깨졌을 때 "언제부터
+        # 달라졌나" 를 로그 한 줄로 알 수 있게 남긴다.
+        shell: bash
+        working-directory: quriCapture_win
+        run: cmake -S . -B build -A x64 -LA 2>/dev/null | grep -iE "CMAKE_GENERATOR:|CMAKE_CXX_COMPILER:" || true
 
       - name: 압축
         shell: pwsh

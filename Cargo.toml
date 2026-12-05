@@ -38,8 +38,17 @@ qc-capture = { path = "quriCapture_ubuntu/crates/qc-capture" }
 
 # X11을 프로토콜 수준에서 직접 다룬다. 순수 Rust라 libX11 개발 패키지가
 # 필요 없고, 덕분에 빌드에 sudo가 한 번도 들어가지 않는다.
+#
+# `allow-unsafe-code` 는 켜지 않는다. 그 기능은 x11rb 의 xcb_ffi 모듈을 여는데,
+# 그 모듈이 **libxcb 를 FFI 로 링크한다.** 우리는 그 모듈을 쓰지 않는다 —
+# MIT-SHM 은 libc 의 shmget/shmat 을 직접 부르고(qc-ui/src/x11/surface.rs),
+# 프로토콜 쪽은 `shm` 기능이 순수 Rust 로 처리한다.
+#
+# 켜 두면 `-lxcb` 가 링크 줄에 붙는다. 개발 PC 에는 libxcb 가 있어
+# `--as-needed` 가 조용히 버리므로 ldd 에도 안 보이고 아무 문제가 없어 보이지만,
+# 그 파일이 없는 곳(CI 러너·최소 설치 서버)에서는 **링크 자체가 실패한다.**
+# 실제로 릴리스 CI 가 여기서 깨졌다.
 x11rb = { version = "0.14", features = [
-    "allow-unsafe-code",  # MIT-SHM 공유 메모리 매핑에 필요
     "shm",
     "xfixes",
     "randr",
