@@ -90,10 +90,16 @@ git tag v1.2.0 && git push origin v1.2.0
 bash quriCapture_ubuntu/packaging/build_deb.sh 1.2.0
 ```
 
-사이트 쪽은 **빌드하지 않고 내려받기만 한다.** `quristyle/Funeralv2` 의
-`deploy.yml` 에 있는 `fetch-capture` 잡이 최신 Release 자산을 가져와 웹
-이미지에 굽는다. 이 저장소의 빌드가 깨져도 사이트 배포는 직전 릴리스를
-계속 싣고 돈다.
+사이트 쪽은 **빌드하지도 내려받지도 않는다.** `quristyle/Funeralv2` 의
+`deploy.yml` 에 있는 `fetch-capture` 잡이 최신 Release 의 **받을 곳(URL)과
+크기만** 적어 두고, 다운로드 단추는 여기 GitHub Release 로 바로 온다.
+
+설치 파일을 사이트 이미지에 굽지 않는 이유는 둘이다. 셋을 합치면 6MB 가
+넘어 **사이트를 배포할 때마다** 그 레이어가 다시 올라가고, 내려받기 수와
+대역폭은 GitHub 가 맡아 주는 편이 낫다. 대신 받는 사람이 github.com 에
+닿을 수 있어야 한다.
+
+이 저장소의 빌드가 깨져도 사이트 배포는 직전 릴리스를 계속 가리키고 돈다.
 
 그 연결에는 토큰이 하나 필요하다.
 
