@@ -340,6 +340,10 @@ esac
 INSTALL
 chmod 755 "$TAR_ROOT/install.sh"
 
+# 버전·배포판을 끼워 넣어야 해서 **비따옴표 히어독**이다. 그래서 본문의
+# $ 가 전부 전개된다 — 글자로 남겨야 하는 것은 \$ 로 적는다.
+# (set -u 가 걸려 있어, 러너처럼 그 변수가 없는 곳에서는 전개가 아니라
+#  스크립트가 그 자리에서 죽는다. 실제로 릴리스 CI 가 여기서 깨졌다.)
 cat > "$TAR_ROOT/README.txt" <<README
 quriCapture $VERSION ($DISTRO_TAG/$ARCH)
 
@@ -362,7 +366,7 @@ quriCapture $VERSION ($DISTRO_TAG/$ARCH)
 
 필요한 것
     X11 세션. Wayland 세션에서는 Xwayland 위의 창만 보인다
-    ($XDG_SESSION_TYPE 으로 확인).
+    (\$XDG_SESSION_TYPE 으로 확인).
     트레이 아이콘은 D-Bus 세션과 StatusNotifierItem 을 그릴 쪽이 필요하다.
     GNOME 이라면 [확장] 앱에서 Ubuntu AppIndicators 를 켠다.
     파일 선택 창은 zenity 를 부른다. 없으면 경로를 글자로 입력한다.

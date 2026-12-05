@@ -94,8 +94,8 @@ Rect WorkAreaRectForCursor() {
 // 견본의 기본 색은 이제 설정이 쥔다 (Settings::DefaultPalette). 칸마다
 // 오른쪽 클릭으로 바꿀 수 있게 되면서 여기 박아 둘 이유가 없어졌다.
 
-const float kThickness[] = {2.0f, 4.0f, 7.0f, 11.0f};
-constexpr int kThicknessCount = static_cast<int>(std::size(kThickness));
+// 굵기는 kMinThickness~kMaxThickness 를 슬라이더로 연속으로 준다. 예전의
+// 고정 네 값(2·4·7·11)은 ThicknessDot 의 프리셋 목록으로 옮겨 갔다.
 
 D2D1_RECT_F ToD2D(const Rect& r) {
   return D2D1::RectF(static_cast<float>(r.left), static_cast<float>(r.top),
@@ -290,9 +290,6 @@ TipText TipFor(ToolbarItem item, int index, int next_number) {
       return {kPaletteNames[index],
               L"앞으로 그릴 주석의 색입니다. 오른쪽 클릭으로 이 칸의 색을 바꿉니다",
               0, static_cast<uint32_t>('1' + index)};
-    case ToolbarItem::Thickness:
-      return {std::format(L"굵기 {}  ([ 와 ])", index + 1),
-              L"앞으로 그릴 선과 글자의 굵기입니다"};
     default:
       break;
   }
@@ -1932,10 +1929,11 @@ void EditorWindow::EndSmoothingDrag() {
   }
   slider_drag_ = -1;
   // 다음에 열 때도, 다음 캡처에서도 같은 값으로 시작하도록 앱에 돌려준다.
+  // SendPrefs 가 바뀐 값을 모아 한 번에 보낸다 — 여기서 prefs_ 를 직접
+  // 부르면 굵기·투명도·팔레트가 빠진 채로 간다.
   settings_.stroke_smoothing = smoothing_;
-  if (prefs_) {
-    prefs_(smoothing_);
-  }
+  prefs_dirty_ = true;
+  SendPrefs();
   Render();
 }
 
@@ -1979,18 +1977,6 @@ void EditorWindow::OnToolbarClick(Button button) {
         picked.a = color_.a;
         SetColorValue(picked, false);
       }
-      return;
-
-    case ToolbarItem::Thickness:
-      // 예전 고정 굵기 견본. 지금은 배치하지 않지만, 저장된 레이아웃이나
-      // 외부에서 들어오는 경우를 위해 남겨 둔다.
-      SetThickness(kThickness[(std::min)(button.index, kThicknessCount - 1)]);
-      if (selected_ >= 0) {
-        Shape shape = Doc().Shapes()[static_cast<size_t>(selected_)];
-        shape.thickness = thickness_;
-        Doc().ReplaceShape(static_cast<size_t>(selected_), shape);
-      }
-      Render();
       return;
 
     case ToolbarItem::RotateLeft:
@@ -2817,8 +2803,7 @@ void EditorWindow::DrawIcon(const Button& button, const D2D1_RECT_F& box,
       return;
     }
 
-    case ToolbarItem::ThicknessDot:
-    case ToolbarItem::Thickness: {
+    case ToolbarItem::ThicknessDot: {
       // 실제 굵기를 점 크기로 보여 준다. 버튼보다 커지지 않게 자른다.
       const float limit = (box.bottom - box.top) * 0.5f - 3.0f * scale;
       const float r = (std::min)(limit, thickness_ * 0.5f * scale + 1.0f);
