@@ -78,7 +78,11 @@ impl Canvas {
         (c.width().max(1) as u32, c.height().max(1) as u32)
     }
 
-    fn effective_crop(&self, doc: &Document) -> Rect {
+    /// 지금 보이는 그림의 자리. 자르기를 했으면 그 안쪽이다.
+    ///
+    /// 창 쪽에서 스크롤 범위를 셀 때도 쓴다 — 보이는 자리보다 얼마나
+    /// 큰지를 알아야 스크롤바를 그릴지 정할 수 있다.
+    pub fn effective_crop(&self, doc: &Document) -> Rect {
         if doc.crop().is_empty() {
             Rect::from_xywh(0, 0, self.source.width as i32, self.source.height as i32)
         } else {

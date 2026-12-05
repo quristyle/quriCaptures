@@ -22,6 +22,11 @@ pub const MAX_TABS: usize = 8;
 const TABBAR_H: f32 = 30.0;
 const TOOLBAR_H: f32 = 46.0;
 const STATUS_H: f32 = 24.0;
+/// 스크롤바 두께와 가장자리 여백.
+const SB_THICK: f32 = 10.0;
+const SB_PAD: f32 = 3.0;
+/// 손잡이 최소 길이. 아주 많이 확대하면 손잡이가 점이 되어 잡을 수 없다.
+const SB_MIN_THUMB: f32 = 28.0;
 // Windows 판과 같은 치수 (kButtonSize / kButtonGap / kSwatchSize).
 const BTN: f32 = 30.0;
 const BTN_GAP: f32 = 3.0;
@@ -240,6 +245,8 @@ pub struct EditorWindow {
     cropping: Option<(Point, Point)>,
     /// 가운데 버튼으로 화면을 끌고 있다.
     panning: Option<(f32, f32)>,
+    /// 스크롤바 손잡이를 끌고 있다 — (가로인가, 손잡이 안에서 잡은 자리).
+    sb_drag: Option<(bool, f32)>,
     /// 글자를 입력 중인 도형.
     editing_text: Option<usize>,
 
@@ -290,6 +297,7 @@ impl EditorWindow {
             resizing: None,
             cropping: None,
             panning: None,
+            sb_drag: None,
             editing_text: None,
             status: String::new(),
             closed: false,
@@ -394,12 +402,13 @@ impl EditorWindow {
                     if let Some(s) = ui.surface(self.window) {
                         s.resize(width, height);
                     }
-                    let (cw, ch) = self.canvas_size();
-                    if let Some(t) = self.tabs.get_mut(self.active) {
-                        // 줌은 그대로 두고 자리만 가운데로. 창을 키웠다고
-                        // 보던 배율이 바뀌면 작업하던 자리를 다시 찾아야 한다.
-                        t.canvas.center(&t.doc, &mut t.view, cw, ch);
-                    }
+                    // 줌은 그대로 두고 자리만 추스른다. 창을 키웠다고
+                    // 보던 배율이 바뀌면 작업하던 자리를 다시 찾아야 한다.
+                    //
+                    // 전에는 가운데로 되돌렸는데, 확대해서 한쪽을 보고 있던
+                    // 중이면 창을 조금 건드릴 때마다 보던 자리를 잃었다.
+                    // 가두기만 하면 다 들어갈 때는 알아서 가운데로 간다.
+                    self.clamp_pan();
                     self.redraw(ui);
                 }
             }
@@ -429,12 +438,19 @@ impl EditorWindow {
         let area = self.canvas_area();
         let in_canvas = y >= area.top as f32 && y < area.bottom as f32;
 
+        if self.sb_drag.is_some() {
+            self.drag_scrollbar(x, y);
+            self.redraw(ui);
+            return;
+        }
+
         if let Some((px, py)) = self.panning {
             if let Some(t) = self.tabs.get_mut(self.active) {
                 t.view.pan_x += x - px;
                 t.view.pan_y += y - py;
             }
             self.panning = Some((x, y));
+            self.clamp_pan();
             self.redraw(ui);
             return;
         }
@@ -513,14 +529,17 @@ impl EditorWindow {
             return self.prefs_request();
         }
         if let Some(t) = self.tabs.get_mut(self.active) {
+            // 휠 자체가 줌이라 이동은 덧쇠를 짚는다.
             if mods.ctrl {
-                // 휠 자체가 줌이라 Ctrl은 세로 이동으로 둔다.
                 t.view.pan_y += delta as f32 * 60.0;
+            } else if mods.shift {
+                t.view.pan_x += delta as f32 * 60.0;
             } else {
                 let factor = if delta > 0 { 1.12 } else { 1.0 / 1.12 };
                 t.canvas.zoom_at(&mut t.view, factor, x, y - area.top as f32);
             }
         }
+        self.clamp_pan();
         self.update_zoom_status();
         self.redraw(ui);
         Request::None
@@ -537,6 +556,13 @@ impl EditorWindow {
         let _ = mods;
         let area = self.canvas_area();
         let in_canvas = y >= area.top as f32 && y < area.bottom as f32;
+
+        // 스크롤바가 먼저다. 캔버스 위에 떠 있으니 그림 그리기에 먹히면
+        // 잡을 수가 없다.
+        if button == MouseButton::Left && in_canvas && self.press_scrollbar(x, y) {
+            self.redraw(ui);
+            return Request::None;
+        }
 
         match button {
             MouseButton::Middle => {
@@ -659,6 +685,10 @@ impl EditorWindow {
     }
 
     fn on_button_release(&mut self, ui: &mut Ui, button: MouseButton, x: f32, y: f32) -> Request {
+        if self.sb_drag.take().is_some() {
+            self.redraw(ui);
+            return Request::None;
+        }
         if button == MouseButton::Middle {
             self.panning = None;
             return Request::None;
@@ -778,9 +808,190 @@ impl EditorWindow {
     }
 
     fn update_zoom_status(&mut self) {
-        if let Some(t) = self.tab() {
-            self.status = format!("{}%", (t.view.zoom * 100.0).round() as i32);
+        let Some(t) = self.tab() else { return };
+        let zoom = format!("{}%", (t.view.zoom * 100.0).round() as i32);
+        // 가려진 데가 있으면 보는 길을 같이 적는다. 스크롤바가 있어도
+        // 덧쇠를 짚는 쪽이 빠르고, 무엇보다 **있는 줄 알아야** 쓴다.
+        let hidden = match self.scroll_metrics() {
+            Some(((_, cw, vw), (_, ch, vh))) => cw > vw + 0.5 || ch > vh + 0.5,
+            None => false,
+        };
+        self.status = if hidden {
+            format!("{zoom}  ·  Ctrl+휠 상하 · Shift+휠 좌우 · 가운데 끌기")
+        } else {
+            zoom
+        };
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 확대했을 때 가려지는 쪽 보기 — 스크롤
+// ---------------------------------------------------------------------------
+//
+// 휠은 확대/축소라서, 확대하고 나면 바깥으로 밀려난 부분을 볼 길이
+// 가운데 버튼 끌기뿐이었다. 그것만으로는 **밀려난 게 있다는 사실조차**
+// 보이지 않는다. 그래서 셋을 둔다.
+//
+//   · 스크롤바   — 지금 어디를 보고 있는지가 눈에 보인다. 끌 수도 있다.
+//   · Shift+휠   — 좌우. (Ctrl+휠은 전부터 상하)
+//   · 가두기     — 그림을 창 밖으로 완전히 내보낼 수 없다.
+//
+// 가두기가 없으면 스크롤바가 거짓말을 한다. 그림을 화면 밖까지 끌어낼 수
+// 있으면 "스크롤할 수 있는 전체"가 끌어낸 만큼 계속 늘어나기 때문이다.
+
+/// 한 축의 자리를 가둔다. `pos` 는 보이는 자리 기준 내용의 시작점이다.
+///
+/// 내용이 더 크면 가장자리에 빈틈이 생기지 않는 범위로, 작으면 가운데로.
+/// 작을 때 가운데로 돌려놓는 것은 축소하다 보면 그림이 구석에 처박히기
+/// 때문이다 — 들어가고도 남는데 구석에 있을 이유가 없다.
+fn clamp_axis(pos: f32, len: f32, view: f32) -> f32 {
+    if len <= view {
+        (view - len) / 2.0
+    } else {
+        pos.clamp(view - len, 0.0)
+    }
+}
+
+/// 트랙 안에서 손잡이가 차지하는 (시작, 길이).
+fn thumb_span(track: f32, content: f32, view: f32, pos: f32) -> (f32, f32) {
+    let len = (track * (view / content).clamp(0.0, 1.0)).max(SB_MIN_THUMB).min(track);
+    let scrollable = (content - view).max(1.0);
+    let t = ((-pos) / scrollable).clamp(0.0, 1.0);
+    ((track - len) * t, len)
+}
+
+impl EditorWindow {
+    /// 가로·세로 각각 (내용 시작, 내용 길이, 보이는 길이). 캔버스 기준이다.
+    fn scroll_metrics(&self) -> Option<((f32, f32, f32), (f32, f32, f32))> {
+        let area = self.canvas_area();
+        let t = self.tab()?;
+        let crop = t.canvas.effective_crop(&t.doc);
+        let (cx, cy) =
+            t.canvas.image_to_view(&t.view, Point::new(crop.left as f32, crop.top as f32));
+        Some((
+            (cx, crop.width() as f32 * t.view.zoom, area.width() as f32),
+            (cy, crop.height() as f32 * t.view.zoom, area.height() as f32),
+        ))
+    }
+
+    /// 그림이 창 밖으로 달아나지 못하게 가둔다. 줌·이동 뒤에 부른다.
+    fn clamp_pan(&mut self) {
+        let area = self.canvas_area();
+        let (vw, vh) = (area.width() as f32, area.height() as f32);
+        let Some(t) = self.tabs.get_mut(self.active) else { return };
+        let crop = t.canvas.effective_crop(&t.doc);
+        // pan 은 그림 원점 기준이고 crop 은 그보다 안쪽일 수 있다. 잘라낸
+        // 만큼을 빼고 더해 주지 않으면 자른 그림이 엉뚱하게 가둬진다.
+        let (ox, oy) = (crop.left as f32 * t.view.zoom, crop.top as f32 * t.view.zoom);
+        let (cw, ch) = (crop.width() as f32 * t.view.zoom, crop.height() as f32 * t.view.zoom);
+        t.view.pan_x = clamp_axis(t.view.pan_x + ox, cw, vw) - ox;
+        t.view.pan_y = clamp_axis(t.view.pan_y + oy, ch, vh) - oy;
+    }
+
+    /// 스크롤바 두 개의 자리. 필요 없는 쪽은 `None` — 다 보이는데 띠를
+    /// 그려 둘 이유가 없다.
+    fn scrollbar_rects(&self) -> (Option<SkRect>, Option<SkRect>) {
+        let Some(((_, cw, vw), (_, ch, vh))) = self.scroll_metrics() else {
+            return (None, None);
+        };
+        let area = self.canvas_area();
+        let (l, t) = (area.left as f32, area.top as f32);
+        // 서로 겹치지 않게 모서리를 비워 둔다.
+        let (need_h, need_v) = (cw > vw + 0.5, ch > vh + 0.5);
+        let corner_h = if need_v { SB_THICK + SB_PAD } else { 0.0 };
+        let corner_v = if need_h { SB_THICK + SB_PAD } else { 0.0 };
+        let hz = need_h.then(|| {
+            w::rect(
+                l + SB_PAD,
+                t + vh - SB_THICK - SB_PAD,
+                (vw - SB_PAD * 2.0 - corner_h).max(1.0),
+                SB_THICK,
+            )
+        });
+        let vt = need_v.then(|| {
+            w::rect(
+                l + vw - SB_THICK - SB_PAD,
+                t + SB_PAD,
+                SB_THICK,
+                (vh - SB_PAD * 2.0 - corner_v).max(1.0),
+            )
+        });
+        (hz, vt)
+    }
+
+    fn draw_scrollbars(&self, pm: &mut tiny_skia::Pixmap) {
+        let Some(((cx, cw, vw), (cy, ch, vh))) = self.scroll_metrics() else { return };
+        let (hz, vt) = self.scrollbar_rects();
+        let track = theme::with_alpha(theme::bg_sunken(), 0.55);
+        if let Some(r) = hz {
+            w::fill_rounded(pm, r, r.height() / 2.0, track);
+            let (off, len) = thumb_span(r.width(), cw, vw, cx);
+            let t = w::rect(r.left() + off, r.top(), len, r.height());
+            w::fill_rounded(pm, t, t.height() / 2.0, theme::border_strong());
         }
+        if let Some(r) = vt {
+            w::fill_rounded(pm, r, r.width() / 2.0, track);
+            let (off, len) = thumb_span(r.height(), ch, vh, cy);
+            let t = w::rect(r.left(), r.top() + off, r.width(), len);
+            w::fill_rounded(pm, t, t.width() / 2.0, theme::border_strong());
+        }
+    }
+
+    /// 스크롤바를 눌렀나. 손잡이면 잡은 자리를, 트랙이면 그 자리로 옮기고
+    /// 손잡이 가운데를 잡은 것으로 친다.
+    fn press_scrollbar(&mut self, x: f32, y: f32) -> bool {
+        let Some(((cx, cw, vw), (cy, ch, vh))) = self.scroll_metrics() else { return false };
+        let (hz, vt) = self.scrollbar_rects();
+        for (horizontal, r, content, view, pos) in [
+            (true, hz, cw, vw, cx),
+            (false, vt, ch, vh, cy),
+        ] {
+            let Some(r) = r else { continue };
+            if !w::hit(r, x, y) {
+                continue;
+            }
+            let (track_start, track_len, click) = if horizontal {
+                (r.left(), r.width(), x)
+            } else {
+                (r.top(), r.height(), y)
+            };
+            let (off, len) = thumb_span(track_len, content, view, pos);
+            let local = click - track_start;
+            let grab = if local >= off && local < off + len {
+                local - off // 손잡이를 잡았다 — 잡은 자리를 지킨다
+            } else {
+                len / 2.0 // 트랙을 눌렀다 — 손잡이를 그리로 가져온다
+            };
+            self.sb_drag = Some((horizontal, grab));
+            self.drag_scrollbar(x, y);
+            return true;
+        }
+        false
+    }
+
+    /// 손잡이를 끄는 중. 손잡이 위치를 거꾸로 풀어 pan 으로 돌린다.
+    fn drag_scrollbar(&mut self, x: f32, y: f32) {
+        let Some((horizontal, grab)) = self.sb_drag else { return };
+        let Some(((_, cw, vw), (_, ch, vh))) = self.scroll_metrics() else { return };
+        let (hz, vt) = self.scrollbar_rects();
+        let (r, content, view) = if horizontal { (hz, cw, vw) } else { (vt, ch, vh) };
+        let Some(r) = r else { return };
+        let (track_start, track_len, at) =
+            if horizontal { (r.left(), r.width(), x) } else { (r.top(), r.height(), y) };
+        // 손잡이 길이는 지금 자리와 무관하다 — 0.0 은 자리 표시다.
+        let (_, len) = thumb_span(track_len, content, view, 0.0);
+        let room = (track_len - len).max(1.0);
+        let t = ((at - grab - track_start) / room).clamp(0.0, 1.0);
+        let pos = -t * (content - view).max(0.0);
+
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let crop = tab.canvas.effective_crop(&tab.doc);
+        if horizontal {
+            tab.view.pan_x = pos - crop.left as f32 * tab.view.zoom;
+        } else {
+            tab.view.pan_y = pos - crop.top as f32 * tab.view.zoom;
+        }
+        self.clamp_pan();
     }
 }
 
@@ -1077,6 +1288,7 @@ impl EditorWindow {
             t.canvas.zoom_at(&mut t.view, factor, cw / 2.0, ch / 2.0);
             t.view.zoom = t.view.zoom.clamp(ZOOM_MIN, ZOOM_MAX);
         }
+        self.clamp_pan();
         self.update_zoom_status();
     }
 
@@ -1372,6 +1584,8 @@ impl EditorWindow {
                 );
             }
         }
+        // 캔버스 위에 얹는다 — 그림에 가려지면 안 된다.
+        self.draw_scrollbars(&mut pm);
 
         self.draw_status(&mut pm, vh, vw);
 
@@ -1833,3 +2047,39 @@ impl EditorWindow {
     }
 }
 
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::{clamp_axis, thumb_span, SB_MIN_THUMB};
+
+    #[test]
+    fn 들어가면_가운데로() {
+        // 보이는 자리가 400, 내용이 100 — 150 자리에 놓인다.
+        assert_eq!(clamp_axis(-999.0, 100.0, 400.0), 150.0);
+        assert_eq!(clamp_axis(0.0, 100.0, 400.0), 150.0);
+    }
+
+    #[test]
+    fn 넘치면_빈틈이_생기지_않는다() {
+        // 내용 1000, 보이는 자리 400 → 시작점은 -600 과 0 사이.
+        assert_eq!(clamp_axis(50.0, 1000.0, 400.0), 0.0);
+        assert_eq!(clamp_axis(-900.0, 1000.0, 400.0), -600.0);
+        assert_eq!(clamp_axis(-300.0, 1000.0, 400.0), -300.0);
+    }
+
+    #[test]
+    fn 손잡이가_끝에서_끝까지_간다() {
+        let track = 200.0;
+        let (off0, len) = thumb_span(track, 1000.0, 400.0, 0.0);
+        assert_eq!(off0, 0.0);
+        let (off1, _) = thumb_span(track, 1000.0, 400.0, -600.0);
+        assert!((off1 + len - track).abs() < 0.01, "끝에 닿아야 한다: {off1}+{len}");
+    }
+
+    #[test]
+    fn 아무리_확대해도_잡을_수_있다() {
+        // 100배로 확대하면 비율대로는 손잡이가 2px 이 된다.
+        let (_, len) = thumb_span(200.0, 40000.0, 400.0, 0.0);
+        assert!(len >= SB_MIN_THUMB, "손잡이가 너무 작다: {len}");
+    }
+}
