@@ -42,6 +42,7 @@ quriCapture — 트레이에 상주하는 가벼운 화면 캡처
   quriCapture --window        활성 창
   quriCapture --repeat        직전 영역 다시
   quriCapture --settings      설정 창을 연다
+  quriCapture --history       최근 캡처 목록을 연다
   quriCapture --quit          끝낸다 (워치독도 같이 끝난다)
 
 옵션:
@@ -162,6 +163,7 @@ fn parse_command(args: &[String]) -> Option<Command> {
             "--window" | "--active" => Command { msg: MsgType::TriggerCapture, value: 2, what: "활성 창" },
             "--repeat" => Command { msg: MsgType::TriggerCapture, value: 3, what: "직전 영역 다시" },
             "--settings" => Command { msg: MsgType::ShowSettings, value: 0, what: "설정 창" },
+            "--history" => Command { msg: MsgType::ShowHistory, value: 0, what: "최근 캡처" },
             "--quit" => Command { msg: MsgType::Quit, value: 0, what: "종료" },
             _ => continue,
         };

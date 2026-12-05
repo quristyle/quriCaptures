@@ -8,6 +8,8 @@
 //! 따라 **데스크톱이 그린다**(`tray.rs`). 같은 모양으로 맞추려 들면
 //! 데스크톱 테마와 어긋나서 오히려 이상해진다.
 
+use std::time::Duration;
+
 use qc_core::image::Rect;
 use qc_core::render::{theme, widgets as w, SharedFonts};
 use qc_ui::{Event, Key, Surface, Ui, WindowId, WindowKind, WindowOptions};
@@ -92,6 +94,18 @@ pub fn run(
     let mut result: Option<usize> = None;
     redraw(ui, window, fonts, items, hover);
 
+    // 메뉴를 **누름(press)으로 연다.** 그 뗌(release)이 곧장 우리에게
+    // 오는데, 그것을 고른 것으로 치면 메뉴가 뜨자마자 닫힌다.
+    //
+    // 그래서 두 가지를 다 받는다.
+    //   · 누르고 끌어서 떼기 — 떼는 자리의 항목을 고른다
+    //   · 눌렀다 바로 떼기 — 메뉴가 떠 있고, 다음 누름이 고른다
+    //
+    // 가르는 기준은 "메뉴 안에서 눌린 적이 있는가"와 "연 지 얼마나
+    // 됐는가"다. 연 직후의 뗌은 메뉴를 연 그 클릭의 꼬리로 본다.
+    let opened = std::time::Instant::now();
+    let mut pressed_inside = false;
+
     let waker = qc_core::common::Waker::new();
     loop {
         // 메뉴도 입력을 잡는다. 종료 신호가 오면 고르던 것을 버리고 접는다.
@@ -101,7 +115,7 @@ pub fn run(
         }
         let Some(event) = ui.poll_event() else {
             if let Some(w) = &waker {
-                ui.wait(w, Some(std::time::Duration::from_millis(50)));
+                ui.wait(w, Some(Duration::from_millis(50)));
             }
             continue;
         };
@@ -125,9 +139,14 @@ pub fn run(
                 if !inside(px, py) {
                     break; // 바깥을 눌렀다 = 취소
                 }
+                pressed_inside = true;
             }
 
             Event::MouseUp { x: px, y: py, .. } => {
+                // 메뉴를 연 그 클릭의 뗌이면 무시한다.
+                if !pressed_inside && opened.elapsed() < Duration::from_millis(300) {
+                    continue;
+                }
                 if inside(px, py) {
                     result = item_at(items, px, py, width);
                 }

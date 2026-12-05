@@ -51,6 +51,8 @@ pub enum MsgType {
     ShowSettings = 21,
     /// 아무나 → 캡처 : 끝낸다
     Quit = 22,
+    /// 아무나 → 캡처 : 최근 캡처 목록을 연다
+    ShowHistory = 23,
 }
 
 impl MsgType {
@@ -62,6 +64,7 @@ impl MsgType {
             10 => MsgType::PrefsUpdate,
             20 => MsgType::TriggerCapture,
             21 => MsgType::ShowSettings,
+            23 => MsgType::ShowHistory,
             22 => MsgType::Quit,
             _ => return None,
         })

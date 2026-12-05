@@ -127,6 +127,12 @@ impl SettingsWindow {
         })
     }
 
+    /// 창을 치운다. `Drop` 으로 하지 못하는 것은 `ui` 가 필요해서다 —
+    /// 빠뜨리면 닫히지 않는 유령 창이 남는다.
+    pub fn destroy(&self, ui: &mut Ui) {
+        ui.destroy_window(self.window);
+    }
+
     pub fn window(&self) -> WindowId {
         self.window
     }

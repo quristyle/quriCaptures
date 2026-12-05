@@ -233,6 +233,15 @@ impl HistoryWindow {
 
     pub fn window(&self) -> WindowId { self.window }
 
+    /// 창을 치운다.
+    ///
+    /// `Drop` 으로 하지 못하는 것은 `ui` 가 필요해서다. 빠뜨리면 창이
+    /// **화면에 남은 채 라우팅에서만 빠진다** — 닫히지도 않고 눌러도
+    /// 반응하지 않는 유령 창이 된다. 실제로 그렇게 났다.
+    pub fn destroy(&self, ui: &mut Ui) {
+        ui.destroy_window(self.window);
+    }
+
     /// 목록이 바뀌었을 때 썸네일 캐시를 맞춘다.
     pub fn rebuild(&mut self, store: &HistoryStore) {
         self.thumbs.clear();

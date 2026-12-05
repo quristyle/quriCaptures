@@ -899,7 +899,7 @@ impl App {
 
         match action {
             HistoryAction::Closed => {
-                self.history_window = None;
+                self.close_history_window();
             }
             HistoryAction::Remove(_) => {
                 if let Some(id) = id {
@@ -956,14 +956,14 @@ impl App {
         let Some(sw) = &mut self.settings_window else { return };
         match sw.handle_event(&mut self.ui, &event, &self.fonts) {
             SettingsAction::Apply(new_settings) => {
-                self.settings_window = None;
+                self.close_settings_window();
                 self.apply_settings(*new_settings);
             }
             SettingsAction::Closed => {
                 if sw.was_modified() {
                     qc_info!("설정 창을 취소로 닫았습니다 — 바꾼 값은 버립니다");
                 }
-                self.settings_window = None;
+                self.close_settings_window();
             }
             SettingsAction::None => {}
         }
@@ -1087,6 +1087,20 @@ impl App {
         self.refresh_tray();
     }
 
+    /// 히스토리 창을 치운다. 목록에서 빼는 것만으로는 **창이 화면에
+    /// 남는다** — 그러면 라우팅에서만 빠져 닫히지도 눌리지도 않는다.
+    fn close_history_window(&mut self) {
+        if let Some(w) = self.history_window.take() {
+            w.destroy(&mut self.ui);
+        }
+    }
+
+    fn close_settings_window(&mut self) {
+        if let Some(w) = self.settings_window.take() {
+            w.destroy(&mut self.ui);
+        }
+    }
+
     fn show_history(&mut self) {
         if let Some(hw) = &mut self.history_window {
             self.ui.show(hw.window());
@@ -1132,6 +1146,7 @@ impl App {
                     self.start_capture(mode);
                 }
                 Some(MsgType::ShowSettings) => self.show_settings(),
+                Some(MsgType::ShowHistory) => self.show_history(),
                 Some(MsgType::Quit) => {
                     qc_info!("명령으로 종료 요청을 받았습니다");
                     self.running = false;
@@ -1225,8 +1240,8 @@ impl App {
         // 4. 창과 캐시를 치운다.
         self.clear_border();
         self.pins.close_all(&mut self.ui);
-        self.history_window = None;
-        self.settings_window = None;
+        self.close_history_window();
+        self.close_settings_window();
         self.history.cleanup();
 
         self.hotkeys.unregister_all();
