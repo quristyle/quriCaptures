@@ -22,17 +22,12 @@
 //! 더러워졌는지 따지는 코드가 통째로 없어진다. 대신 **마우스 이동 이벤트는
 //! 모아서 마지막 것만 쓴다** — 이걸 안 하면 이벤트가 쌓이는 만큼 늦게 따라온다.
 
-use qc_core::app::hotkey::keysym;
 use qc_core::image::{CpuImage, Rect};
-use qc_ui::x11::SharedX11;
 use qc_capture::{window_detector, WindowInfo};
 use qc_core::render::{pixels, theme, widgets as w, SharedFonts};
-use qc_ui::x11::{window as winmod, Keyboard, Surface, X11WindowKind as WindowKind, X11WindowOptions as WindowOptions};
+use qc_ui::{Cursor, Event, Key, MouseButton, Ui, WindowId, WindowKind, WindowOptions};
 use qc_core::{qc_debug, qc_info, qc_warn};
 use tiny_skia::{Pixmap, PremultipliedColorU8};
-use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{ConnectionExt as _, CursorEnum, EventMask, GrabMode};
-use x11rb::protocol::Event;
 
 #[derive(Clone, Copy, Debug)]
 pub enum OverlayResult {
@@ -51,20 +46,17 @@ const MAG_SIZE: i32 = MAG_ZOOM * MAG_CELLS;
 /// 이만큼 안 움직이면 "끌지 않고 클릭했다"로 본다.
 const CLICK_SLOP: i32 = 4;
 
-// match 패턴 안에서는 `b'a' as u32` 같은 변환을 쓸 수 없어 값을 적어 둔다.
-const KEY_A_LOWER: u32 = 0x61;
-const KEY_A_UPPER: u32 = 0x41;
-const KEY_M_LOWER: u32 = 0x6D;
-const KEY_M_UPPER: u32 = 0x4D;
-/// 숫자판 Enter.
-const KEY_KP_ENTER: u32 = 0xFF8D;
+// 키는 이제 중립 Key 로 온다. 대소문자와 숫자판 Enter 는 창 층이 한
+// 가지로 모아 주므로(Key::Char 는 소문자, 숫자판 Enter 도 Key::Enter)
+// 여기서 keysym 값을 늘어놓을 일이 없어졌다.
 
 pub struct Overlay {
-    x11: SharedX11,
     fonts: SharedFonts,
-    keyboard: Keyboard,
-    window: u32,
-    surface: Surface,
+    window: WindowId,
+    /// 그릴 버퍼. 표면에서 떼어 와 들고 있다가 한 프레임을 다 그리면
+    /// 돌려놓는다 — 한 프레임을 통째로 다시 그리는 구조라(머리말) 매번
+    /// 꺼냈다 넣는 것보다 이쪽이 단순하다.
+    canvas: Pixmap,
     /// 얼린 화면 (원본).
     frozen: CpuImage,
     /// 원본을 그대로 옮겨 담은 것. 선택 영역을 되살릴 때 여기서 복사한다.
@@ -75,6 +67,9 @@ pub struct Overlay {
 
     show_magnifier: bool,
     windows: Vec<WindowInfo>,
+    /// 모니터 배치. 안내문을 커서가 있는 화면에 띄우려고 든다. 고르는
+    /// 동안 바뀌지 않으므로 열 때 한 번만 읽는다.
+    monitors: Vec<qc_capture::MonitorInfo>,
 
     anchor: Option<(i32, i32)>,
     cursor: (i32, i32),
@@ -91,27 +86,27 @@ impl Overlay {
     /// 모달로 두는 쪽이 단순하다. (편집 창은 몇 분씩 열려 있을 수 있어
     /// 반대로 모달이 아니다)
     pub fn run(
-        x11: SharedX11,
+        ui: &mut Ui,
         fonts: SharedFonts,
         frozen: CpuImage,
         screen: Rect,
         show_magnifier: bool,
         exclude: &[u32],
     ) -> OverlayResult {
-        let mut overlay = match Overlay::new(x11, fonts, frozen, screen, show_magnifier, exclude) {
+        let mut overlay = match Overlay::new(ui, fonts, frozen, screen, show_magnifier, exclude) {
             Ok(o) => o,
             Err(e) => {
                 qc_warn!("오버레이를 띄우지 못했습니다: {e}");
                 return OverlayResult::Cancelled;
             }
         };
-        let result = overlay.event_loop();
-        overlay.teardown();
+        let result = overlay.event_loop(ui);
+        overlay.teardown(ui);
         result
     }
 
     fn new(
-        x11: SharedX11,
+        ui: &mut Ui,
         fonts: SharedFonts,
         frozen: CpuImage,
         screen: Rect,
@@ -121,47 +116,47 @@ impl Overlay {
         let bright = pixels::image_to_pixmap(&frozen).ok_or("얼린 화면을 옮기지 못했습니다")?;
         let dim = make_dim(&bright);
 
-        let window = winmod::create(
-            &x11,
-            WindowOptions::new(WindowKind::Overlay, screen, "quriCapture 영역 선택"),
-        )?;
+        let window = ui
+            .create_window(WindowOptions::new(
+                WindowKind::Overlay,
+                screen,
+                "quriCapture 영역 선택",
+            ))?
+            .id();
         // 십자 커서. 선택 중이라는 것이 모양으로도 보여야 한다.
-        set_crosshair(&x11, window);
-        winmod::map(&x11, window);
+        ui.set_cursor(window, Cursor::Crosshair);
+        ui.show(window);
 
         // 창 관리자를 거치지 않으므로 입력을 직접 잡는다. 못 잡으면 키가
         // 다른 창으로 가 버려서 Esc도 안 먹는다 — 그 상태로 두느니 접는다.
-        grab_input(&x11, window)?;
-        winmod::focus(&x11, window);
+        if !ui.grab_input(window) {
+            ui.destroy_window(window);
+            return Err("입력을 잡지 못했습니다 — 다른 프로그램이 쥐고 있습니다".into());
+        }
 
-        let surface = Surface::new(
-            x11.clone(),
-            window,
-            screen.width() as u32,
-            screen.height() as u32,
-        )?;
+        let canvas = Pixmap::new(screen.width() as u32, screen.height() as u32)
+            .ok_or("오버레이 버퍼를 잡지 못했습니다")?;
 
         let windows: Vec<WindowInfo> = {
             let mut ex = exclude.to_vec();
-            ex.push(window);
-            window_detector::visible_windows(&x11, &ex)
+            ex.push(window.0 as u32);
+            window_detector::visible_windows(&ui.x11(), &ex)
         };
         qc_debug!("오버레이 시작 — 집을 수 있는 창 {}개", windows.len());
 
-        let cursor = qc_ui::x11::pointer_position(&x11);
-        let keyboard = Keyboard::new(x11.clone());
+        let monitors = qc_capture::monitor::enumerate(&ui.x11());
+        let cursor = ui.pointer_position();
         Ok(Overlay {
-            x11,
             fonts,
-            keyboard,
             window,
-            surface,
+            canvas,
             frozen,
             bright,
             dim,
             screen,
             show_magnifier,
             windows,
+            monitors,
             anchor: None,
             cursor,
             selection: None,
@@ -170,44 +165,49 @@ impl Overlay {
         })
     }
 
-    fn teardown(&mut self) {
-        let _ = self.x11.conn.ungrab_keyboard(x11rb::CURRENT_TIME);
-        let _ = self.x11.conn.ungrab_pointer(x11rb::CURRENT_TIME);
-        winmod::destroy(&self.x11, self.window);
-        let _ = self.x11.conn.flush();
+    fn teardown(&mut self, ui: &mut Ui) {
+        ui.release_input();
+        ui.destroy_window(self.window);
+        ui.flush();
     }
 
-    fn event_loop(&mut self) -> OverlayResult {
+    fn event_loop(&mut self, ui: &mut Ui) -> OverlayResult {
         self.update_hover();
-        self.redraw();
+        self.redraw(ui);
 
+        // 창 안쪽 좌표를 화면 좌표로. 오버레이는 화면 전체를 덮지만, 모니터를
+        // 왼쪽에 붙여 두면 화면 좌표가 0에서 시작하지 않는다.
+        let screen = self.screen;
+        let to_screen = move |x: f32, y: f32| (screen.left + x as i32, screen.top + y as i32);
+
+        let waker = qc_core::common::Waker::new();
         loop {
-            let Ok(event) = self.x11.conn.wait_for_event() else {
-                return OverlayResult::Cancelled;
-            };
-            match event {
-                Event::Expose(_) => self.redraw(),
-
-                Event::KeyPress(e) => {
-                    let state = u16::from(e.state);
-                    let sym = self.keyboard.keysym(e.detail, state);
-                    match self.on_key(sym, state) {
-                        Some(r) => return r,
-                        None => self.redraw(),
-                    }
+            let Some(event) = ui.poll_event() else {
+                match &waker {
+                    Some(w) => ui.wait(w, Some(std::time::Duration::from_millis(50))),
+                    None => return OverlayResult::Cancelled,
                 }
+                continue;
+            };
 
-                Event::ButtonPress(e) => match e.detail {
-                    1 => {
-                        self.anchor = Some((e.root_x as i32, e.root_y as i32));
-                        self.cursor = (e.root_x as i32, e.root_y as i32);
+            match event {
+                Event::Expose { .. } => self.redraw(ui),
+
+                Event::KeyDown { key, mods, .. } => match self.on_key(ui, key, mods) {
+                    Some(r) => return r,
+                    None => self.redraw(ui),
+                },
+
+                Event::MouseDown { x, y, button, .. } => match button {
+                    MouseButton::Left => {
+                        let p = to_screen(x, y);
+                        self.anchor = Some(p);
+                        self.cursor = p;
                         self.show_hint = false;
-                        self.selection = Some(Rect::from_points(
-                            self.cursor.0, self.cursor.1, self.cursor.0, self.cursor.1,
-                        ));
-                        self.redraw();
+                        self.selection = Some(Rect::from_points(p.0, p.1, p.0, p.1));
+                        self.redraw(ui);
                     }
-                    3 => {
+                    MouseButton::Right => {
                         // 오른쪽 버튼은 선택 해제. 선택이 없으면 취소다 —
                         // 두 번 누르면 빠져나올 수 있게 한다.
                         if self.selection.is_some() {
@@ -215,18 +215,22 @@ impl Overlay {
                             self.anchor = None;
                             self.show_hint = true;
                             self.update_hover();
-                            self.redraw();
+                            self.redraw(ui);
                         } else {
                             return OverlayResult::Cancelled;
                         }
                     }
-                    _ => {}
+                    MouseButton::Middle => {}
                 },
 
-                Event::ButtonRelease(e) if e.detail == 1 => {
-                    let up = (e.root_x as i32, e.root_y as i32);
+                Event::MouseUp { x, y, button, .. } => {
+                    if button != MouseButton::Left {
+                        continue;
+                    }
+                    let up = to_screen(x, y);
                     let Some(down) = self.anchor.take() else { continue };
-                    let moved = (up.0 - down.0).abs() > CLICK_SLOP || (up.1 - down.1).abs() > CLICK_SLOP;
+                    let moved =
+                        (up.0 - down.0).abs() > CLICK_SLOP || (up.1 - down.1).abs() > CLICK_SLOP;
 
                     if moved {
                         // 끌었다 → 그 영역으로 확정.
@@ -235,7 +239,7 @@ impl Overlay {
                             return OverlayResult::Region(r);
                         }
                         self.selection = None;
-                        self.redraw();
+                        self.redraw(ui);
                     } else {
                         // 끌지 않고 클릭 → 커서 아래 창을 통째로.
                         self.cursor = up;
@@ -244,31 +248,35 @@ impl Overlay {
                             return OverlayResult::Window(self.windows[i].window);
                         }
                         self.selection = None;
-                        self.redraw();
+                        self.redraw(ui);
                     }
                 }
 
-                Event::MotionNotify(e) => {
+                Event::MouseMove { x, y, .. } => {
                     // 이동 이벤트를 모아 마지막 것만 쓴다. 안 그러면 쌓인
                     // 만큼 커서보다 늦게 따라온다.
-                    let mut last = (e.root_x as i32, e.root_y as i32);
-                    while let Ok(Some(Event::MotionNotify(m))) = self.x11.conn.poll_for_event() {
-                        last = (m.root_x as i32, m.root_y as i32);
+                    let mut last = to_screen(x, y);
+                    while let Some(next) = ui.poll_event() {
+                        match next {
+                            Event::MouseMove { x, y, .. } => last = to_screen(x, y),
+                            // 이동이 아닌 것이 섞여 나왔다. 버리면 클릭을
+                            // 잃으므로, 지금 자리까지 반영하고 다음 바퀴에서
+                            // 제대로 처리되도록 되돌려 넣는다.
+                            other => {
+                                self.apply_cursor(last);
+                                self.redraw(ui);
+                                ui.push_back(other);
+                                break;
+                            }
+                        }
                     }
-                    self.cursor = last;
-                    if let Some(a) = self.anchor {
-                        self.selection = Some(Rect::from_points(a.0, a.1, last.0, last.1));
-                    } else {
-                        self.update_hover();
-                    }
-                    self.redraw();
+                    self.apply_cursor(last);
+                    self.redraw(ui);
                 }
 
                 // 다른 프로그램이 입력을 가로채 갔다. 그 상태로 남아 있으면
                 // 화면을 덮은 채 아무 키도 안 먹는 창이 된다.
-                Event::FocusOut(e)
-                    if e.mode == x11rb::protocol::xproto::NotifyMode::WHILE_GRABBED =>
-                {
+                Event::FocusLost { .. } => {
                     qc_info!("다른 프로그램이 입력을 가져가 선택을 취소합니다");
                     return OverlayResult::Cancelled;
                 }
@@ -278,14 +286,27 @@ impl Overlay {
         }
     }
 
-    fn on_key(&mut self, sym: u32, state: u16) -> Option<OverlayResult> {
-        let shift = state & u16::from(x11rb::protocol::xproto::KeyButMask::SHIFT) != 0;
-        let step = if shift { 10 } else { 1 };
+    /// 커서를 옮기고, 끌고 있으면 선택을 따라가게 한다.
+    fn apply_cursor(&mut self, at: (i32, i32)) {
+        self.cursor = at;
+        match self.anchor {
+            Some(a) => self.selection = Some(Rect::from_points(a.0, a.1, at.0, at.1)),
+            None => self.update_hover(),
+        }
+    }
 
-        match sym {
-            keysym::ESCAPE => return Some(OverlayResult::Cancelled),
+    fn on_key(
+        &mut self,
+        ui: &mut Ui,
+        key: Key,
+        mods: qc_ui::Modifiers,
+    ) -> Option<OverlayResult> {
+        let step = if mods.shift { 10 } else { 1 };
 
-            keysym::RETURN | KEY_KP_ENTER => {
+        match key {
+            Key::Escape => return Some(OverlayResult::Cancelled),
+
+            Key::Enter => {
                 // Enter — 선택이 있으면 확정, 없으면 커서 아래 창.
                 if let Some(r) = self.selection {
                     if !r.is_empty() {
@@ -298,15 +319,15 @@ impl Overlay {
             }
 
             // 전체 화면 그대로.
-            KEY_A_LOWER | KEY_A_UPPER => {
+            Key::Char('a') => {
                 return Some(OverlayResult::Region(self.screen));
             }
 
-            keysym::LEFT | keysym::RIGHT | keysym::UP | keysym::DOWN => {
-                let (dx, dy) = match sym {
-                    keysym::LEFT => (-step, 0),
-                    keysym::RIGHT => (step, 0),
-                    keysym::UP => (0, -step),
+            Key::Left | Key::Right | Key::Up | Key::Down => {
+                let (dx, dy) = match key {
+                    Key::Left => (-step, 0),
+                    Key::Right => (step, 0),
+                    Key::Up => (0, -step),
                     _ => (0, step),
                 };
                 match &mut self.selection {
@@ -321,17 +342,14 @@ impl Overlay {
                     None => {
                         self.cursor.0 = (self.cursor.0 + dx).min(self.screen.right - 1).max(self.screen.left);
                         self.cursor.1 = (self.cursor.1 + dy).min(self.screen.bottom - 1).max(self.screen.top);
-                        let _ = self.x11.conn.warp_pointer(
-                            x11rb::NONE, self.x11.root, 0, 0, 0, 0,
-                            self.cursor.0 as i16, self.cursor.1 as i16,
-                        );
+                        ui.warp_pointer(self.cursor.0, self.cursor.1);
                         self.update_hover();
                     }
                 }
             }
 
             // 돋보기 켜고 끄기
-            KEY_M_LOWER | KEY_M_UPPER => self.show_magnifier = !self.show_magnifier,
+            Key::Char('m') => self.show_magnifier = !self.show_magnifier,
 
             _ => {}
         }
@@ -347,9 +365,9 @@ impl Overlay {
     // 그리기
     // -----------------------------------------------------------------------
 
-    fn redraw(&mut self) {
+    fn redraw(&mut self, ui: &mut Ui) {
         // 1. 어두운 바탕을 통째로 깐다.
-        self.surface.pixmap.data_mut().copy_from_slice(self.dim.data());
+        self.canvas.data_mut().copy_from_slice(self.dim.data());
 
         // 2. 고른 자리(또는 커서 아래 창)만 원래 밝기로 되살린다.
         let highlight = self.selection.filter(|r| !r.is_empty()).or_else(|| {
@@ -374,7 +392,7 @@ impl Overlay {
                 theme::selection_border()
             };
             w::stroke_rect(
-                &mut self.surface.pixmap,
+                &mut self.canvas,
                 w::rect(local.left as f32 - 0.5, local.top as f32 - 0.5, local.width() as f32 + 1.0, local.height() as f32 + 1.0),
                 color,
                 1.5,
@@ -389,8 +407,8 @@ impl Overlay {
         if !sel_exists && self.hover.is_none() {
             let c = self.to_local_point(self.cursor);
             let g = theme::guide_line();
-            w::fill_rect(&mut self.surface.pixmap, w::rect(0.0, c.1 as f32, self.screen.width() as f32, 1.0), g);
-            w::fill_rect(&mut self.surface.pixmap, w::rect(c.0 as f32, 0.0, 1.0, self.screen.height() as f32), g);
+            w::fill_rect(&mut self.canvas, w::rect(0.0, c.1 as f32, self.screen.width() as f32, 1.0), g);
+            w::fill_rect(&mut self.canvas, w::rect(c.0 as f32, 0.0, 1.0, self.screen.height() as f32), g);
         }
 
         // 4. 돋보기
@@ -403,7 +421,11 @@ impl Overlay {
             self.draw_hint(scale);
         }
 
-        self.surface.present_all();
+        // 다 그렸으면 한 번에 올린다.
+        if let Some(s) = ui.surface(self.window) {
+            s.pixmap().data_mut().copy_from_slice(self.canvas.data());
+            s.present_all();
+        }
     }
 
     /// 화면 좌표를 오버레이 창 안쪽 좌표로. 모니터를 왼쪽에 붙여 두면
@@ -417,13 +439,13 @@ impl Overlay {
 
     /// 어두운 바탕 위에 원래 그림을 다시 붙인다.
     fn restore_bright(&mut self, r: Rect) {
-        let local = self.to_local(r).intersect(&self.surface.bounds());
+        let local = self.to_local(r).intersect(&Rect::from_xywh(0, 0, self.canvas.width() as i32, self.canvas.height() as i32));
         if local.is_empty() {
             return;
         }
-        let w = self.surface.width() as usize;
+        let w = self.canvas.width() as usize;
         let src = self.bright.pixels();
-        let dst = self.surface.pixmap.pixels_mut();
+        let dst = self.canvas.pixels_mut();
         for y in local.top..local.bottom {
             let row = (y as usize) * w;
             let a = row + local.left as usize;
@@ -444,7 +466,7 @@ impl Overlay {
         ];
         for (x, y) in pts {
             w::fill_rect(
-                &mut self.surface.pixmap,
+                &mut self.canvas,
                 w::rect(x - s / 2.0, y - s / 2.0, s, s),
                 theme::selection_border(),
             );
@@ -469,16 +491,16 @@ impl Overlay {
         if by < 2.0 {
             by = local.top as f32 + 6.0;
         }
-        if bx + bw > self.surface.width() as f32 {
-            bx = self.surface.width() as f32 - bw - 2.0;
+        if bx + bw > self.canvas.width() as f32 {
+            bx = self.canvas.width() as f32 - bw - 2.0;
         }
         bx = bx.max(2.0);
 
         let r = w::rect(bx, by, bw, bh);
-        w::fill_rounded(&mut self.surface.pixmap, r, 4.0, theme::rgba(0x12, 0x14, 0x17, 0xDC));
-        w::stroke_rounded(&mut self.surface.pixmap, r, 4.0, theme::with_alpha(accent, 0.6), 1.0);
+        w::fill_rounded(&mut self.canvas, r, 4.0, theme::rgba(0x12, 0x14, 0x17, 0xDC));
+        w::stroke_rounded(&mut self.canvas, r, 4.0, theme::with_alpha(accent, 0.6), 1.0);
         self.fonts.draw(
-            &mut self.surface.pixmap, &text,
+            &mut self.canvas, &text,
             bx + pad, by + bh / 2.0 - (m.ascent + m.descent) / 2.0 + m.ascent,
             size, false, theme::text(),
         );
@@ -497,10 +519,10 @@ impl Overlay {
         let box_h = MAG_SIZE + text_h;
         let mut bx = local.0 + gap;
         let mut by = local.1 + gap;
-        if bx + box_w + 4 > self.surface.width() as i32 {
+        if bx + box_w + 4 > self.canvas.width() as i32 {
             bx = local.0 - gap - box_w;
         }
-        if by + box_h + 4 > self.surface.height() as i32 {
+        if by + box_h + 4 > self.canvas.height() as i32 {
             by = local.1 - gap - box_h;
         }
         bx = bx.max(4);
@@ -508,7 +530,7 @@ impl Overlay {
 
         // 확대한 픽셀
         {
-            let pm = &mut self.surface.pixmap;
+            let pm = &mut self.canvas;
             for row in 0..MAG_CELLS {
                 for col in 0..MAG_CELLS {
                     let sx = cx - self.screen.left + col - half;
@@ -546,9 +568,9 @@ impl Overlay {
             MAG_ZOOM as f32,
             MAG_ZOOM as f32,
         );
-        w::stroke_rect(&mut self.surface.pixmap, center, theme::rgb(0xFF, 0x3B, 0x30), 1.5);
+        w::stroke_rect(&mut self.canvas, center, theme::rgb(0xFF, 0x3B, 0x30), 1.5);
         w::stroke_rect(
-            &mut self.surface.pixmap,
+            &mut self.canvas,
             w::rect(bxf - 1.0, byf - 1.0, MAG_SIZE as f32 + 2.0, MAG_SIZE as f32 + 2.0),
             theme::rgba(0xFF, 0xFF, 0xFF, 0xAA),
             1.0,
@@ -561,18 +583,18 @@ impl Overlay {
             (0, 0, 0)
         };
         let info_rect = w::rect(bxf - 1.0, byf + MAG_SIZE as f32 + 1.0, MAG_SIZE as f32 + 2.0, text_h as f32);
-        w::fill_rect(&mut self.surface.pixmap, info_rect, theme::rgba(0x12, 0x14, 0x17, 0xE6));
+        w::fill_rect(&mut self.canvas, info_rect, theme::rgba(0x12, 0x14, 0x17, 0xE6));
         let s = theme::FONT_SIZE_SMALL;
         self.fonts.draw_top_left(
-            &mut self.surface.pixmap, &format!("{cx}, {cy}"),
+            &mut self.canvas, &format!("{cx}, {cy}"),
             bxf + 5.0, byf + MAG_SIZE as f32 + 3.0, s, false, theme::text_dim(),
         );
         // 색 견본 한 칸을 글자 옆에 붙인다. 숫자만으로는 감이 안 온다.
         let sw = w::rect(bxf + 5.0, byf + MAG_SIZE as f32 + 19.0, 10.0, 10.0);
-        w::fill_rect(&mut self.surface.pixmap, sw, theme::rgb(r, g, b));
-        w::stroke_rect(&mut self.surface.pixmap, sw, theme::rgba(0xFF, 0xFF, 0xFF, 0x66), 1.0);
+        w::fill_rect(&mut self.canvas, sw, theme::rgb(r, g, b));
+        w::stroke_rect(&mut self.canvas, sw, theme::rgba(0xFF, 0xFF, 0xFF, 0x66), 1.0);
         self.fonts.draw_top_left(
-            &mut self.surface.pixmap, &format!("#{r:02X}{g:02X}{b:02X}"),
+            &mut self.canvas, &format!("#{r:02X}{g:02X}{b:02X}"),
             bxf + 20.0, byf + MAG_SIZE as f32 + 17.0, s, false, theme::text(),
         );
     }
@@ -593,8 +615,7 @@ impl Overlay {
 
         // 커서가 있는 모니터 가운데 위쪽에 둔다. 모니터를 여러 대 쓸 때
         // 엉뚱한 화면에 안내가 뜨면 보이지도 않는다.
-        let mons = qc_capture::monitor::enumerate(&self.x11);
-        let m = qc_capture::monitor::monitor_at(&mons, self.cursor.0, self.cursor.1)
+        let m = qc_capture::monitor::monitor_at(&self.monitors, self.cursor.0, self.cursor.1)
             .map(|m| m.rect)
             .unwrap_or(self.screen);
         let local = self.to_local(m);
@@ -602,15 +623,15 @@ impl Overlay {
         let by = local.top as f32 + 52.0 * scale;
 
         let r = w::rect(bx, by, bw, bh);
-        w::drop_shadow(&mut self.surface.pixmap, r, 8.0, 8.0);
-        w::fill_rounded(&mut self.surface.pixmap, r, 8.0, theme::rgba(0x1A, 0x1C, 0x20, 0xF0));
-        w::stroke_rounded(&mut self.surface.pixmap, r, 8.0, theme::border_strong(), 1.0);
+        w::drop_shadow(&mut self.canvas, r, 8.0, 8.0);
+        w::fill_rounded(&mut self.canvas, r, 8.0, theme::rgba(0x1A, 0x1C, 0x20, 0xF0));
+        w::stroke_rounded(&mut self.canvas, r, 8.0, theme::border_strong(), 1.0);
         self.fonts.draw_top_left(
-            &mut self.surface.pixmap, lines[0],
+            &mut self.canvas, lines[0],
             bx + pad, by + 10.0 * scale, size, true, theme::text(),
         );
         self.fonts.draw_top_left(
-            &mut self.surface.pixmap, lines[1],
+            &mut self.canvas, lines[1],
             bx + pad, by + 31.0 * scale, small, false, theme::text_dim(),
         );
     }
@@ -632,52 +653,4 @@ fn make_dim(bright: &Pixmap) -> Pixmap {
     dim
 }
 
-fn set_crosshair(x11: &SharedX11, window: u32) {
-    // 글꼴 커서 중 십자(XC_crosshair = 34). 커서 테마를 읽어 오는 것보다
-    // 이쪽이 어느 환경에서나 똑같이 나온다.
-    let Ok(font) = x11.conn.generate_id() else { return };
-    let Ok(cursor) = x11.conn.generate_id() else { return };
-    if x11.conn.open_font(font, b"cursor").is_err() {
-        return;
-    }
-    let _ = x11.conn.create_glyph_cursor(cursor, font, font, 34, 35, 0, 0, 0, 0xFFFF, 0xFFFF, 0xFFFF);
-    let _ = x11.conn.change_window_attributes(
-        window,
-        &x11rb::protocol::xproto::ChangeWindowAttributesAux::new().cursor(cursor),
-    );
-    let _ = x11.conn.close_font(font);
-    let _ = CursorEnum::NONE;
-}
 
-fn grab_input(x11: &SharedX11, window: u32) -> Result<(), String> {
-    let kb = x11
-        .conn
-        .grab_keyboard(true, window, x11rb::CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)
-        .map_err(|e| format!("키보드를 잡지 못했습니다: {e}"))?
-        .reply()
-        .map_err(|e| format!("키보드를 잡지 못했습니다: {e}"))?;
-    if kb.status != x11rb::protocol::xproto::GrabStatus::SUCCESS {
-        return Err(format!("키보드를 잡지 못했습니다 ({:?}) — 다른 프로그램이 쥐고 있습니다", kb.status));
-    }
-
-    let ptr = x11
-        .conn
-        .grab_pointer(
-            true,
-            window,
-            EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION,
-            GrabMode::ASYNC,
-            GrabMode::ASYNC,
-            x11rb::NONE,
-            x11rb::NONE,
-            x11rb::CURRENT_TIME,
-        )
-        .map_err(|e| format!("포인터를 잡지 못했습니다: {e}"))?
-        .reply()
-        .map_err(|e| format!("포인터를 잡지 못했습니다: {e}"))?;
-    if ptr.status != x11rb::protocol::xproto::GrabStatus::SUCCESS {
-        let _ = x11.conn.ungrab_keyboard(x11rb::CURRENT_TIME);
-        return Err(format!("포인터를 잡지 못했습니다 ({:?})", ptr.status));
-    }
-    Ok(())
-}

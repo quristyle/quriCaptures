@@ -184,6 +184,15 @@ impl Ui {
         self.inner.poll_event()
     }
 
+    /// 꺼낸 이벤트를 **되돌려 놓는다.** 다음 [`Self::poll_event`]가 이것을
+    /// 먼저 준다.
+    ///
+    /// 마우스 이동을 모을 때 쓴다 — 쌓인 이동을 훑다가 이동이 아닌 것이
+    /// 나오면 거기서 멈춰야 하는데, 이미 꺼낸 그것을 버리면 클릭을 잃는다.
+    pub fn push_back(&mut self, event: Event) {
+        self.inner.push_back(event);
+    }
+
     /// 이벤트나 깨우기 신호가 올 때까지 잔다. CPU를 쓰지 않는다.
     ///
     /// `timeout`이 `None`이면 무한정 기다린다.
@@ -224,6 +233,21 @@ impl Ui {
     /// 끝내기 직전에 부른다. X11에서는 클립보드를 관리자에게 넘긴다.
     pub fn flush_clipboard_on_exit(&mut self) {
         self.inner.flush_clipboard_on_exit();
+    }
+
+    /// 이 층이 쓰고 있는 X 연결. **유닉스 전용 비상구다.**
+    ///
+    /// 중립 API 로 덮지 않은 자리가 하나 있다 — 캡처 엔진(`qc-capture`)이다.
+    /// 그쪽은 X11 에만 있는 일이고 Windows 대응은 따로 있으므로 중립화할
+    /// 이유가 없는데, **연결은 같은 것을 써야 한다.** 연결을 둘로 두면 화면을
+    /// 얼리고(UI) 그 화면을 읽는(캡처) 두 일의 순서가 서버에서 보장되지
+    /// 않는다.
+    ///
+    /// 새 코드에서 이것을 부르고 있다면 대개 신호다 — 중립 API 에 빠진
+    /// 것이 있는지 먼저 보라.
+    #[cfg(unix)]
+    pub fn x11(&self) -> crate::x11::SharedX11 {
+        self.inner.x11()
     }
 }
 

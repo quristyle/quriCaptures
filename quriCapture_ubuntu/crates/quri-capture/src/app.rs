@@ -24,16 +24,14 @@ use qc_core::app::settings::Settings;
 use qc_core::app::{autostart, desktop_keys, watchdog};
 use qc_core::image::{CpuImage, Rect};
 use qc_ui::x11::SharedX11;
+use qc_ui::{Event, Ui};
 use qc_capture::{monitor, window_detector, CaptureOptions, CaptureService};
-use qc_ui::x11::X11;
 use qc_core::common::paths;
 use qc_ui::x11::clipboard::Clipboard;
 use qc_core::io::{dialogs, file_namer, SaveQueue};
 use qc_core::ipc::{Endpoint, MsgType, Server};
 use qc_core::render::{FontSet, SharedFonts};
 use qc_core::{qc_debug, qc_error, qc_info, qc_warn};
-use x11rb::connection::Connection;
-use x11rb::protocol::Event;
 
 use crate::editor_client;
 use crate::history::{HistoryAction, HistoryStore, HistoryWindow};
@@ -56,6 +54,11 @@ const IDLE_RELEASE: Duration = Duration::from_secs(15);
 const DOUBLE_CLICK_MS: u32 = 400;
 
 pub struct App {
+    /// UI 는 전부 이 층 위에 있다 — 창·입력·픽셀 올리기.
+    ui: Ui,
+    /// 캡처 엔진이 쓰는 X 연결. **`ui` 가 쓰는 것과 같은 것이다**
+    /// (`Ui::x11`). 둘로 두면 화면을 얼리고 그 화면을 읽는 두 일의 순서가
+    /// 서버에서 보장되지 않는다.
     x11: SharedX11,
     fonts: SharedFonts,
     settings: Settings,
@@ -83,7 +86,7 @@ pub struct App {
     /// 캡처 테두리를 치울 시각과 그 창들.
     border: Option<(Instant, Vec<u32>)>,
     /// 히스토리 더블클릭 판정용.
-    last_history_click: u32,
+    last_history_click: Option<Instant>,
     /// 키보드 배열이 바뀌었다 — 이번 루프 끝에 단축키를 다시 잡는다.
     remap_pending: bool,
 
@@ -92,7 +95,8 @@ pub struct App {
 
 impl App {
     pub fn new(restarted: bool) -> Result<App, String> {
-        let x11 = X11::connect()?;
+        let ui = Ui::new()?;
+        let x11 = ui.x11();
         let fonts = FontSet::load().ok_or("쓸 수 있는 글꼴을 찾지 못했습니다")?;
         let (mut settings, loaded) = Settings::load();
         if !loaded {
@@ -132,6 +136,7 @@ impl App {
         let (tray_tx, tray_rx) = channel();
 
         let mut app = App {
+            ui,
             x11,
             fonts,
             settings,
@@ -152,7 +157,7 @@ impl App {
             last_region: None,
             pending_capture: None,
             border: None,
-            last_history_click: 0,
+            last_history_click: None,
             remap_pending: false,
             running: true,
         };
@@ -307,10 +312,10 @@ impl App {
     fn own_windows(&self) -> Vec<u32> {
         let mut v = vec![self.clipboard.window()];
         if let Some(h) = &self.history_window {
-            v.push(h.window());
+            v.push(h.window().0 as u32);
         }
         if let Some(s) = &self.settings_window {
-            v.push(s.window());
+            v.push(s.window().0 as u32);
         }
         v
     }
@@ -366,13 +371,14 @@ impl App {
         })?;
 
         // [2][3] 그 위에서 고른다.
+        let own = self.own_windows();
         let choice = Overlay::run(
-            self.x11.clone(),
+            &mut self.ui,
             self.fonts.clone(),
             frozen.image.clone(),
             screen,
             self.settings.show_magnifier,
-            &self.own_windows(),
+            &own,
         );
 
         match choice {
@@ -502,7 +508,7 @@ impl App {
         // 핀
         if self.settings.pin_capture {
             let at = qc_ui::x11::pointer_position(&self.x11);
-            if let Err(e) = self.pins.add(self.x11.clone(), image.clone(), at) {
+            if let Err(e) = self.pins.add(&mut self.ui, image.clone(), at) {
                 qc_warn!("핀을 띄우지 못했습니다: {e}");
             }
         }
@@ -515,7 +521,7 @@ impl App {
         self.history.push(&image, label.clone(), saved_path.clone());
         if let Some(hw) = &mut self.history_window {
             hw.rebuild(&self.history);
-            hw.redraw(&self.history, &self.fonts);
+            hw.redraw(&mut self.ui, &self.history, &self.fonts);
         }
 
         // 알림 — 저장이 끝나면 저장 쪽에서 한 번 더 알리므로, 여기서는
@@ -579,7 +585,7 @@ impl App {
     }
 
     /// 캡처 직전에 우리 창을 숨긴다. 숨긴 것을 돌려준다.
-    fn hide_own_windows(&mut self) -> Vec<u32> {
+    fn hide_own_windows(&mut self) -> Vec<qc_ui::WindowId> {
         let mut hidden = Vec::new();
         for w in [
             self.history_window.as_ref().map(|h| h.window()),
@@ -588,21 +594,21 @@ impl App {
         .into_iter()
         .flatten()
         {
-            qc_ui::x11::window::unmap(&self.x11, w);
+            self.ui.hide(w);
             hidden.push(w);
         }
         if !hidden.is_empty() {
             // 창 관리자가 실제로 치울 때까지 한 박자 기다린다. 바로 찍으면
             // 아직 화면에 남아 있다.
-            let _ = self.x11.conn.flush();
+            self.ui.flush();
             std::thread::sleep(Duration::from_millis(60));
         }
         hidden
     }
 
-    fn restore_own_windows(&mut self, hidden: Vec<u32>) {
+    fn restore_own_windows(&mut self, hidden: Vec<qc_ui::WindowId>) {
         for w in hidden {
-            qc_ui::x11::window::map(&self.x11, w);
+            self.ui.show(w);
         }
     }
 }
@@ -625,16 +631,8 @@ impl App {
             }
             // 1. X11 이벤트를 먼저 전부 비운다. 버퍼에 남겨 둔 채 poll로
             //    들어가면 이미 와 있는 이벤트 때문에 깨어나지 않는다.
-            loop {
-                match self.x11.conn.poll_for_event() {
-                    Ok(Some(event)) => self.on_x_event(event),
-                    Ok(None) => break,
-                    Err(e) => {
-                        qc_error!("X 서버와의 연결이 끊겼습니다: {e}");
-                        self.running = false;
-                        break;
-                    }
-                }
+            while let Some(event) = self.ui.poll_event() {
+                self.on_ui_event(event);
             }
             if !self.running {
                 break;
@@ -662,9 +660,9 @@ impl App {
             if !self.running {
                 break;
             }
-            self.x11.flush();
+            self.ui.flush();
             let timeout = self.next_timeout();
-            self.wait(timeout);
+            self.ui.wait(&self.waker, timeout);
             self.waker.drain();
         }
 
@@ -687,22 +685,6 @@ impl App {
         .min()
     }
 
-    fn wait(&self, timeout: Option<Duration>) {
-        use std::os::unix::io::AsRawFd;
-        let x_fd = self.x11.conn.stream().as_raw_fd();
-        let mut fds = [
-            libc::pollfd { fd: x_fd, events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: self.waker.read_fd(), events: libc::POLLIN, revents: 0 },
-        ];
-        let ms = match timeout {
-            Some(d) => d.as_millis().min(i32::MAX as u128) as i32,
-            None => -1, // 무한정 — 커널이 재워 두므로 CPU를 쓰지 않는다
-        };
-        unsafe {
-            libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms);
-        }
-    }
-
     fn run_timers(&mut self) {
         let now = Instant::now();
         if let Some((at, mode)) = self.pending_capture {
@@ -719,53 +701,46 @@ impl App {
         self.capture.release_idle_resources(IDLE_RELEASE);
     }
 
-    // --- X11 이벤트 ---
+    // --- 창 층에서 올라온 일 ---
 
-    fn on_x_event(&mut self, event: Event) {
-        // 클립보드가 먼저 본다. 셀렉션 관련 이벤트는 다른 데서 쓸 일이 없다.
-        if self.clipboard.handle_event(&event) {
-            return;
-        }
-
-        // 전역 단축키
-        if let Event::KeyPress(e) = &event {
-            qc_debug!(
-                "KeyPress keycode={} state=0x{:02X} event=0x{:x} root=0x{:x} (우리 루트=0x{:x})",
-                e.detail, u16::from(e.state), e.event, e.root, self.x11.root
-            );
-            if e.event == self.x11.root {
-                if let Some(mode) = self.hotkeys.match_event(e.detail, u16::from(e.state)) {
+    fn on_ui_event(&mut self, event: Event) {
+        match event {
+            // 전역 단축키. 창에 매이지 않은 키는 창 층이 루트 창 이름으로
+            // 올려 준다 — 우리 창 중 어느 것도 아니면 그쪽이다.
+            Event::KeyDown { window, native, mods, .. } if !self.owns_window(window) => {
+                if let Some(mode) = self.hotkeys.match_keysym(native, crate::hotkeys::mods_bits(mods)) {
                     qc_debug!("단축키 → {}", mode.label());
                     self.start_capture(mode);
-                    return;
                 }
+                return;
             }
-        }
 
-        // 키보드 배열이 바뀌면 키코드가 달라진다. 다시 잡아야 한다.
-        //
-        // 다만 한 번 바뀔 때 알림이 여러 번 온다(키보드 배열과 수식 매핑이
-        // 따로 온다). 올 때마다 다시 잡으면 네 개를 풀었다 거는 일이 연달아
-        // 일어나고, **그 틈에 누른 단축키는 사라진다.** 깃발만 올리고
-        // 루프 끝에서 한 번만 다시 잡는다.
-        if let Event::MappingNotify(e) = &event {
-            use x11rb::protocol::xproto::Mapping;
-            if e.request != Mapping::POINTER {
+            // 키보드 배열이 바뀌면 키 번호가 달라진다. 다시 잡아야 한다.
+            //
+            // 다만 한 번 바뀔 때 알림이 여러 번 온다(배열과 수식 매핑이
+            // 따로 온다). 올 때마다 다시 잡으면 네 개를 풀었다 거는 일이
+            // 연달아 일어나고, **그 틈에 누른 단축키는 사라진다.** 깃발만
+            // 올리고 루프 끝에서 한 번만 다시 잡는다.
+            Event::KeyboardChanged => {
                 self.remap_pending = true;
+                return;
             }
-            return;
+
+            Event::ScreenChanged => {
+                self.capture.refresh_monitors();
+                qc_info!("모니터 구성이 바뀌었습니다 ({}대)", self.capture.monitors().len());
+                return;
+            }
+
+            _ => {}
         }
 
-        // 모니터 구성이 바뀌었다.
-        if matches!(event, Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_)) {
-            self.capture.refresh_monitors();
-            qc_info!("모니터 구성이 바뀌었습니다 ({}대)", self.capture.monitors().len());
-            return;
-        }
+        let window = event.window();
 
         // 핀
-        if self.pins.owns(window_of(&event).unwrap_or(0)) {
-            match self.pins.handle_event(&event, &self.fonts) {
+        if self.pins.owns(window) {
+            let action = self.pins.handle_event(&mut self.ui, &event, &self.fonts);
+            match action {
                 PinAction::Copy(image) => {
                     if let Err(e) = self.clipboard.set_image(image, None, x11rb::CURRENT_TIME) {
                         self.notifier.warn("복사하지 못했습니다", &e);
@@ -781,35 +756,48 @@ impl App {
         }
 
         // 히스토리 창
-        if self.history_window.as_ref().map(|h| h.window()) == window_of(&event) {
+        if self.history_window.as_ref().map(|h| h.window()) == Some(window) {
             self.on_history_event(event);
             return;
         }
 
         // 설정 창
-        if self.settings_window.as_ref().map(|s| s.window()) == window_of(&event) {
+        if self.settings_window.as_ref().map(|s| s.window()) == Some(window) {
             self.on_settings_event(event);
         }
     }
 
+    /// 그 창이 우리 것인지. 전역 단축키를 가려내는 데 쓴다.
+    fn owns_window(&self, window: qc_ui::WindowId) -> bool {
+        self.pins.owns(window)
+            || self.history_window.as_ref().is_some_and(|h| h.window() == window)
+            || self.settings_window.as_ref().is_some_and(|s| s.window() == window)
+    }
+
     fn on_history_event(&mut self, event: Event) {
-        // 더블클릭은 X가 알려 주지 않는다. 같은 버튼이 짧은 사이에 두 번
+        // 더블클릭은 창 층이 알려 주지 않는다. 같은 버튼이 짧은 사이에 두 번
         // 눌렸는지 여기서 센다.
         let mut activate = false;
-        if let Event::ButtonPress(e) = &event {
-            if e.detail == 1 {
-                if e.time.saturating_sub(self.last_history_click) < DOUBLE_CLICK_MS {
-                    activate = true;
-                }
-                self.last_history_click = e.time;
+        if let Event::MouseDown { button: qc_ui::MouseButton::Left, .. } = &event {
+            let now = Instant::now();
+            if self
+                .last_history_click
+                .is_some_and(|t| now.duration_since(t).as_millis() < DOUBLE_CLICK_MS as u128)
+            {
+                activate = true;
             }
+            self.last_history_click = Some(now);
         }
 
-        let Some(hw) = &mut self.history_window else { return };
-        let mut action = hw.handle_event(&event, &self.history, &self.fonts);
+        let mut hw = match self.history_window.take() {
+            Some(hw) => hw,
+            None => return,
+        };
+        let mut action = hw.handle_event(&mut self.ui, &event, &self.history, &self.fonts);
         if activate {
             action = hw.activate_selected(&self.history);
         }
+        self.history_window = Some(hw);
         self.apply_history_action(action);
     }
 
@@ -834,7 +822,7 @@ impl App {
                 }
                 if let Some(hw) = &mut self.history_window {
                     hw.rebuild(&self.history);
-                    hw.redraw(&self.history, &self.fonts);
+                    hw.redraw(&mut self.ui, &self.history, &self.fonts);
                 }
                 self.refresh_tray();
             }
@@ -867,7 +855,7 @@ impl App {
                     HistoryAction::SaveAs(_) => self.save_as(&image),
                     HistoryAction::Pin(_) => {
                         let at = qc_ui::x11::pointer_position(&self.x11);
-                        if let Err(e) = self.pins.add(self.x11.clone(), image, at) {
+                        if let Err(e) = self.pins.add(&mut self.ui, image, at) {
                             self.notifier.warn("핀을 띄우지 못했습니다", &e);
                         }
                         self.refresh_tray();
@@ -881,7 +869,7 @@ impl App {
 
     fn on_settings_event(&mut self, event: Event) {
         let Some(sw) = &mut self.settings_window else { return };
-        match sw.handle_event(&event, &self.fonts) {
+        match sw.handle_event(&mut self.ui, &event, &self.fonts) {
             SettingsAction::Apply(new_settings) => {
                 self.settings_window = None;
                 self.apply_settings(*new_settings);
@@ -990,7 +978,7 @@ impl App {
             }
             TrayCommand::ShowHistory => self.show_history(),
             TrayCommand::CloseAllPins => {
-                self.pins.close_all();
+                self.pins.close_all(&mut self.ui);
                 self.refresh_tray();
             }
             TrayCommand::ShowSettings => self.show_settings(),
@@ -1015,14 +1003,14 @@ impl App {
 
     fn show_history(&mut self) {
         if let Some(hw) = &mut self.history_window {
-            qc_ui::x11::window::map(&self.x11, hw.window());
+            self.ui.show(hw.window());
             hw.rebuild(&self.history);
-            hw.redraw(&self.history, &self.fonts);
+            hw.redraw(&mut self.ui, &self.history, &self.fonts);
             return;
         }
-        match HistoryWindow::open(self.x11.clone(), &self.history) {
+        match HistoryWindow::open(&mut self.ui, &self.history) {
             Ok(mut hw) => {
-                hw.redraw(&self.history, &self.fonts);
+                hw.redraw(&mut self.ui, &self.history, &self.fonts);
                 self.history_window = Some(hw);
             }
             Err(e) => self.notifier.error("최근 캡처를 열지 못했습니다", &e),
@@ -1031,12 +1019,12 @@ impl App {
 
     fn show_settings(&mut self) {
         if let Some(sw) = &self.settings_window {
-            qc_ui::x11::window::map(&self.x11, sw.window());
+            self.ui.show(sw.window());
             return;
         }
-        match SettingsWindow::open(self.x11.clone(), &self.settings) {
+        match SettingsWindow::open(&mut self.ui, &self.settings) {
             Ok(mut sw) => {
-                sw.redraw(&self.fonts);
+                sw.redraw(&mut self.ui, &self.fonts);
                 self.settings_window = Some(sw);
             }
             Err(e) => self.notifier.error("설정 창을 열지 못했습니다", &e),
@@ -1143,7 +1131,7 @@ impl App {
 
         // 4. 창과 캐시를 치운다.
         self.clear_border();
-        self.pins.close_all();
+        self.pins.close_all(&mut self.ui);
         self.history_window = None;
         self.settings_window = None;
         self.history.cleanup();
@@ -1155,28 +1143,6 @@ impl App {
         self.x11.flush();
     }
 
-}
-
-/// 이벤트가 어느 창에 온 것인지. 창마다 나눠 보내는 데 쓴다.
-fn window_of(event: &Event) -> Option<u32> {
-    Some(match event {
-        Event::Expose(e) => e.window,
-        Event::ConfigureNotify(e) => e.window,
-        Event::ClientMessage(e) => e.window,
-        Event::KeyPress(e) => e.event,
-        Event::KeyRelease(e) => e.event,
-        Event::ButtonPress(e) => e.event,
-        Event::ButtonRelease(e) => e.event,
-        Event::MotionNotify(e) => e.event,
-        Event::EnterNotify(e) => e.event,
-        Event::LeaveNotify(e) => e.event,
-        Event::FocusIn(e) => e.event,
-        Event::FocusOut(e) => e.event,
-        Event::DestroyNotify(e) => e.window,
-        Event::MapNotify(e) => e.window,
-        Event::UnmapNotify(e) => e.window,
-        _ => return None,
-    })
 }
 
 /// 트레이 메뉴가 화면에서 사라지기를 기다린다.

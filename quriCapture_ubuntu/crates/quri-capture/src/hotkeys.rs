@@ -57,6 +57,10 @@ pub struct HotkeyManager {
     /// (키코드, 수식 비트) → 모드. 잠금 키가 섞인 조합은 들어오기 전에 걸러
     /// 내므로 여기에는 깨끗한 조합만 있다.
     bindings: HashMap<(Keycode, u16), CaptureMode>,
+    /// 지금 걸려 있는 설정 그대로. 들어온 키를 **keysym 으로** 맞춰 보는 데
+    /// 쓴다 — 창 층이 키코드를 올려 주지 않고, keysym 비교가 키보드 배열이
+    /// 바뀌어도 그대로 맞는다.
+    wanted: Vec<(CaptureMode, Hotkey)>,
     /// 실제로 서버에 잡아 둔 것들. 풀 때 그대로 되돌린다.
     grabbed: Vec<(Keycode, u16)>,
     /// 무시해야 하는 잠금 비트(CapsLock | NumLock | ScrollLock).
@@ -75,6 +79,7 @@ impl HotkeyManager {
         HotkeyManager {
             x11,
             bindings: HashMap::new(),
+            wanted: Vec::new(),
             grabbed: Vec::new(),
             lock_mask,
             super_mask,
@@ -98,6 +103,7 @@ impl HotkeyManager {
     /// 네 단축키를 한꺼번에 등록한다. 결과를 모드별로 돌려준다.
     pub fn register(&mut self, list: &[(CaptureMode, Hotkey)]) -> Vec<Registration> {
         self.unregister_all();
+        self.wanted = list.to_vec();
         let mut out = Vec::new();
 
         for (mode, hk) in list {
@@ -219,9 +225,16 @@ impl HotkeyManager {
     /// 상태값에서 잠금 비트를 지우고 비교한다 — 잡을 때 여덟 가지를 전부
     /// 잡았으므로 어떤 잠금 상태에서도 이벤트가 오고, 비교는 깨끗한 조합
     /// 하나로 끝낸다.
-    pub fn match_event(&self, keycode: Keycode, state: u16) -> Option<CaptureMode> {
-        let clean = state & !self.lock_mask & 0x00FF;
-        self.bindings.get(&(keycode, clean)).copied()
+    /// keysym 과 우리 수식 비트로 맞춰 본다.
+    ///
+    /// 창 층(`qc-ui`)은 키코드를 올려 주지 않는다 — 플랫폼마다 뜻이 다른
+    /// 번호라서다. 대신 설정에 적힌 것과 같은 기준(keysym + 수식)으로
+    /// 비교한다. 잠금 키는 창 층이 수식에 넣지 않으므로 걸러 낼 것이 없다.
+    pub fn match_keysym(&self, keysym: u32, mods: u32) -> Option<CaptureMode> {
+        self.wanted
+            .iter()
+            .find(|(_, hk)| hk.enabled() && hk.key == keysym && hk.modifiers == mods)
+            .map(|(mode, _)| *mode)
     }
 
     /// 키보드 배열이 바뀌었다(`MappingNotify`). 키코드가 달라졌을 수 있으니
@@ -318,4 +331,14 @@ fn discover_modifiers(x11: &SharedX11) -> (u16, u16, u16) {
     }
     let _ = found_alt;
     (lock, super_mask, alt_mask)
+}
+
+/// 중립 수식 키를 qc-core 의 비트로. 설정과 단축키 매칭이 이 비트를 쓴다.
+pub fn mods_bits(m: qc_ui::Modifiers) -> u32 {
+    let mut out = 0;
+    if m.ctrl { out |= MOD_CTRL; }
+    if m.alt { out |= MOD_ALT; }
+    if m.shift { out |= MOD_SHIFT; }
+    if m.meta { out |= MOD_SUPER; }
+    out
 }

@@ -12,17 +12,12 @@ use qc_core::app::hotkey::{self, Hotkey};
 use qc_core::app::settings::Settings;
 use qc_core::app::{autostart, desktop_keys};
 use qc_core::image::Rect;
-use qc_ui::x11::SharedX11;
 use qc_core::common::paths;
 use qc_core::io::{dialogs, ImageFormat};
-use qc_ui::x11::keyboard::modifiers_of;
 use qc_core::render::{theme, widgets as w, SharedFonts};
-use qc_ui::x11::{window as winmod, Keyboard, Surface, X11WindowKind as WindowKind, X11WindowOptions as WindowOptions};
+use qc_ui::{Event, Key, MouseButton, Ui, WindowId, WindowKind, WindowOptions};
 use qc_core::qc_info;
 use tiny_skia::Rect as SkRect;
-use x11rb::connection::Connection;
-use x11rb::protocol::xproto::Window;
-use x11rb::protocol::Event;
 
 pub enum SettingsAction {
     /// 확인을 눌렀다. 이 설정으로 바꾼다.
@@ -74,10 +69,9 @@ const ROW: f32 = 34.0;
 const GAP: f32 = 8.0;
 
 pub struct SettingsWindow {
-    x11: SharedX11,
-    window: Window,
-    surface: Surface,
-    keyboard: Keyboard,
+    window: WindowId,
+    /// 지금 창 크기. 스크롤 한계를 셀 때 쓴다.
+    size: (u32, u32),
     /// 고치는 중인 복사본. 확인을 눌러야 바깥으로 나간다.
     draft: Settings,
     original: Settings,
@@ -97,8 +91,8 @@ pub struct SettingsWindow {
 }
 
 impl SettingsWindow {
-    pub fn open(x11: SharedX11, settings: &Settings) -> Result<SettingsWindow, String> {
-        let screen = x11.refresh_screen_size();
+    pub fn open(ui: &mut Ui, settings: &Settings) -> Result<SettingsWindow, String> {
+        let screen = ui.screen_rect();
         let h = HEIGHT.min(screen.height() - 80);
         let rect = Rect::from_xywh(
             screen.left + (screen.width() - WIDTH) / 2,
@@ -106,19 +100,17 @@ impl SettingsWindow {
             WIDTH,
             h,
         );
-        let window = winmod::create(&x11, WindowOptions::new(WindowKind::Normal, rect, "quriCapture 설정"))?;
-        winmod::map(&x11, window);
-        let keyboard = Keyboard::new(x11.clone());
-        let surface = Surface::new(x11.clone(), window, WIDTH as u32, h as u32)?;
+        let window = ui
+            .create_window(WindowOptions::new(WindowKind::Dialog, rect, "quriCapture 설정"))?
+            .id();
+        ui.show(window);
 
         let mut draft = settings.clone();
         draft.autostart = autostart::is_enabled();
 
         Ok(SettingsWindow {
-            x11,
+            size: (WIDTH as u32, h as u32),
             window,
-            surface,
-            keyboard,
             original: draft.clone(),
             draft,
             controls: Vec::new(),
@@ -135,117 +127,137 @@ impl SettingsWindow {
         })
     }
 
-    pub fn window(&self) -> Window {
+    pub fn window(&self) -> WindowId {
         self.window
     }
 
-    pub fn handle_event(&mut self, event: &Event, fonts: &SharedFonts) -> SettingsAction {
-        match event {
-            Event::Expose(e) if e.window == self.window => self.redraw(fonts),
-            Event::ConfigureNotify(e) if e.window == self.window => {
-                if self.surface.resize(e.width as u32, e.height as u32) {
-                    self.redraw(fonts);
+    pub fn handle_event(
+        &mut self,
+        ui: &mut Ui,
+        event: &Event,
+        fonts: &SharedFonts,
+    ) -> SettingsAction {
+        if event.window() != self.window {
+            return SettingsAction::None;
+        }
+        match *event {
+            Event::Expose { .. } => self.redraw(ui, fonts),
+
+            Event::Resized { width, height, .. } => {
+                if (width, height) != self.size {
+                    self.size = (width, height);
+                    if let Some(s) = ui.surface(self.window) {
+                        s.resize(width, height);
+                    }
+                    self.redraw(ui, fonts);
                 }
             }
-            Event::ClientMessage(e)
-                if e.window == self.window
-                    && e.data.as_data32()[0] == self.x11.atoms.WM_DELETE_WINDOW =>
-            {
+
+            Event::CloseRequested { .. } => {
                 self.closed = true;
                 return SettingsAction::Closed;
             }
-            Event::KeyPress(e) if e.event == self.window => {
-                return self.on_key(e.detail, u16::from(e.state), fonts);
+
+            Event::KeyDown { key, mods, native, text, .. } => {
+                return self.on_key(ui, key, mods, native, text, fonts)
             }
-            Event::MotionNotify(e) if e.event == self.window => {
-                let mut p = (e.event_x as f32, e.event_y as f32);
-                while let Ok(Some(Event::MotionNotify(m))) = self.x11.conn.poll_for_event() {
-                    if m.event == self.window {
-                        p = (m.event_x as f32, m.event_y as f32);
-                    }
-                }
-                let h = self.hit(p.0, p.1);
+
+            Event::MouseMove { x, y, .. } => {
+                let h = self.hit(x, y);
                 if h != self.hover {
                     self.hover = h;
-                    self.redraw(fonts);
+                    self.redraw(ui, fonts);
                 }
             }
-            Event::ButtonPress(e) if e.event == self.window => match e.detail {
-                1 => {
-                    self.pressed = self.hit(e.event_x as f32, e.event_y as f32);
-                    self.redraw(fonts);
+
+            Event::MouseDown { x, y, button, .. } => {
+                if button == MouseButton::Left {
+                    self.pressed = self.hit(x, y);
+                    self.redraw(ui, fonts);
                 }
-                4 | 5 => {
-                    let dir = if e.detail == 4 { -1.0 } else { 1.0 };
-                    let view = self.surface.height() as f32;
-                    let max = (self.content_h - view).max(0.0);
-                    self.scroll = (self.scroll + dir * 60.0).clamp(0.0, max);
-                    self.redraw(fonts);
-                }
-                _ => {}
-            },
-            Event::ButtonRelease(e) if e.event == self.window && e.detail == 1 => {
-                let up = self.hit(e.event_x as f32, e.event_y as f32);
-                let pressed = self.pressed.take();
-                if up.is_some() && up == pressed {
-                    let action = self.activate(up.unwrap(), e.event_x as f32, fonts);
-                    self.redraw(fonts);
-                    return action;
-                }
-                self.redraw(fonts);
             }
+
+            Event::Wheel { delta, .. } => {
+                let view = self.size.1 as f32;
+                let max = (self.content_h - view).max(0.0);
+                self.scroll = (self.scroll - delta as f32 * 60.0).clamp(0.0, max);
+                self.redraw(ui, fonts);
+            }
+
+            Event::MouseUp { x, y, button, .. } => {
+                if button == MouseButton::Left {
+                    let up = self.hit(x, y);
+                    let pressed = self.pressed.take();
+                    if up.is_some() && up == pressed {
+                        let action = self.activate(up.unwrap(), x, fonts);
+                        self.redraw(ui, fonts);
+                        return action;
+                    }
+                    self.redraw(ui, fonts);
+                }
+            }
+
             _ => {}
         }
         SettingsAction::None
     }
 
-    fn on_key(&mut self, code: u8, state: u16, fonts: &SharedFonts) -> SettingsAction {
-        use qc_core::app::hotkey::keysym;
-        let sym = self.keyboard.keysym(code, state);
-
+    fn on_key(
+        &mut self,
+        ui: &mut Ui,
+        key: Key,
+        mods: qc_ui::Modifiers,
+        native: u32,
+        text: Option<char>,
+        fonts: &SharedFonts,
+    ) -> SettingsAction {
         // 단축키 입력 대기 중이면 다른 모든 키 처리를 가로챈다.
+        //
+        // 여기만 **생 키 값**(native)을 쓴다. 사용자가 아무 조합이나 누르면
+        // 그대로 적어 두었다가 다음에 다시 잡아야 하는데, 중립 Key 는 우리가
+        // 뜻을 아는 키만 담아서 그 용도로는 모자란다.
         if let Some(id) = self.capturing {
-            if hotkey::is_modifier_keysym(self.keyboard.base_keysym(code)) {
+            if hotkey::is_modifier_keysym(native) {
                 return SettingsAction::None; // 수식 키만 눌렀다. 기다린다.
             }
-            if sym == keysym::ESCAPE {
-                self.capturing = None;
-                self.note = "단축키 입력을 취소했습니다".into();
-            } else if sym == keysym::BACKSPACE || sym == keysym::DELETE {
-                self.set_hotkey(id, Hotkey::none());
-                self.capturing = None;
-            } else {
-                // keysym을 소문자 기준으로 되돌린다 — Shift+S로 잡았을 때
-                // 'S'가 아니라 's'로 저장해야 설정 파일이 일관된다.
-                let base = self.keyboard.base_keysym(code);
-                let hk = Hotkey::new(modifiers_of(state), if base != 0 { base } else { sym });
-                self.set_hotkey(id, hk);
-                self.capturing = None;
+            match key {
+                Key::Escape => {
+                    self.capturing = None;
+                    self.note = "단축키 입력을 취소했습니다".into();
+                }
+                Key::Backspace | Key::Delete => {
+                    self.set_hotkey(id, Hotkey::none());
+                    self.capturing = None;
+                }
+                _ => {
+                    self.set_hotkey(id, Hotkey::new(crate::hotkeys::mods_bits(mods), native));
+                    self.capturing = None;
+                }
             }
-            self.redraw(fonts);
+            self.redraw(ui, fonts);
             return SettingsAction::None;
         }
 
-        match sym {
-            keysym::ESCAPE => {
+        match key {
+            Key::Escape => {
                 self.closed = true;
                 return SettingsAction::Closed;
             }
-            keysym::RETURN => {
+            Key::Enter => {
                 if self.focus.is_some() {
                     self.focus = None;
                 } else {
                     return self.apply();
                 }
             }
-            keysym::TAB => {
+            Key::Tab => {
                 self.focus = match self.focus {
                     Some(Id::SaveDir) => Some(Id::Template),
                     _ => Some(Id::SaveDir),
                 };
                 self.caret = self.focused_text().chars().count();
             }
-            keysym::BACKSPACE => {
+            Key::Backspace => {
                 if let Some(id) = self.focus {
                     let mut text = self.focused_text();
                     let n = text.chars().count();
@@ -262,14 +274,14 @@ impl SettingsWindow {
                     }
                 }
             }
-            keysym::LEFT => self.caret = self.caret.saturating_sub(1),
-            keysym::RIGHT => {
+            Key::Left => self.caret = self.caret.saturating_sub(1),
+            Key::Right => {
                 self.caret = (self.caret + 1).min(self.focused_text().chars().count());
             }
-            keysym::HOME => self.caret = 0,
-            keysym::END => self.caret = self.focused_text().chars().count(),
+            Key::Home => self.caret = 0,
+            Key::End => self.caret = self.focused_text().chars().count(),
             _ => {
-                if let (Some(id), Some(ch)) = (self.focus, self.keyboard.char_for(sym, state)) {
+                if let (Some(id), Some(ch)) = (self.focus, text) {
                     if !ch.is_control() {
                         let mut text = self.focused_text();
                         let at = self.caret.min(text.chars().count());
@@ -283,7 +295,7 @@ impl SettingsWindow {
                 }
             }
         }
-        self.redraw(fonts);
+        self.redraw(ui, fonts);
         SettingsAction::None
     }
 
@@ -443,12 +455,18 @@ impl SettingsWindow {
     // 둘을 한 함수에서 한다. 레이아웃을 따로 두면 두 곳이 어긋나서 "보이는
     // 자리와 눌리는 자리가 다른" 버그가 나는데, 그게 제일 찾기 어렵다.
     // -----------------------------------------------------------------------
-    pub fn redraw(&mut self, fonts: &SharedFonts) {
-        let vw = self.surface.width() as f32;
-        let vh = self.surface.height() as f32;
+    pub fn redraw(&mut self, ui: &mut Ui, fonts: &SharedFonts) {
+        let (vw, vh) = (self.size.0 as f32, self.size.1 as f32);
         self.controls.clear();
 
-        let mut pm = std::mem::replace(&mut self.surface.pixmap, tiny_skia::Pixmap::new(1, 1).unwrap());
+        // 픽스맵을 잠시 떼어 낸다 — 그리는 동안 `self` 를 통째로 빌려야 해서
+        // 표면 빌림과 겹치지 않게 한다.
+        let Some(mut pm) = ui
+            .surface(self.window)
+            .map(|s| std::mem::replace(s.pixmap(), tiny_skia::Pixmap::new(1, 1).unwrap()))
+        else {
+            return;
+        };
         pm.fill(theme::bg());
 
         let mut y = PAD - self.scroll;
@@ -596,8 +614,10 @@ impl SettingsWindow {
             w::scrollbar(&mut pm, w::rect(vw - 8.0, 4.0, 5.0, bar_y - 8.0), self.scroll, bar_y, self.content_h, 1.0);
         }
 
-        self.surface.pixmap = pm;
-        self.surface.present_all();
+        if let Some(s) = ui.surface(self.window) {
+            *s.pixmap() = pm;
+            s.present_all();
+        }
     }
 
     // --- 그리기 도우미 ---
@@ -675,8 +695,3 @@ impl SettingsWindow {
     }
 }
 
-impl Drop for SettingsWindow {
-    fn drop(&mut self) {
-        winmod::destroy(&self.x11, self.window);
-    }
-}

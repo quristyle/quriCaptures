@@ -65,7 +65,20 @@ pub enum Event {
     Resized { window: WindowId, width: u32, height: u32 },
     /// 창 닫기 단추나 그에 준하는 요청. 닫을지는 받는 쪽이 정한다.
     CloseRequested { window: WindowId },
-    KeyDown { window: WindowId, key: Key, mods: Modifiers, text: Option<char> },
+    KeyDown {
+        window: WindowId,
+        key: Key,
+        mods: Modifiers,
+        text: Option<char>,
+        /// 플랫폼이 그 키에 붙인 **자기 번호**. X11 은 Shift 를 뗀 기본
+        /// keysym, Windows 는 가상 키 코드다.
+        ///
+        /// 전역 단축키를 **녹화**할 때만 쓴다. 사용자가 아무 키 조합이나
+        /// 누르면 그것을 설정 파일에 적고 다음에 다시 잡아야 하는데,
+        /// [`Key`]는 우리가 뜻을 아는 키만 담으므로 그 용도로는 모자란다.
+        /// 그 밖의 자리에서 이 값을 보고 있다면 거의 틀린 것이다.
+        native: u32,
+    },
     MouseDown { window: WindowId, x: f32, y: f32, button: MouseButton, mods: Modifiers },
     MouseUp { window: WindowId, x: f32, y: f32, button: MouseButton },
     MouseMove { window: WindowId, x: f32, y: f32, mods: Modifiers },
@@ -75,6 +88,19 @@ pub enum Event {
     FocusLost { window: WindowId },
     /// 창이 정말 사라졌다.
     Destroyed { window: WindowId },
+
+    /// 키보드 배열이 바뀌었다.
+    ///
+    /// 전역 단축키를 **다시 잡아야 한다.** 키 번호가 달라졌을 수 있다.
+    /// (X11 `MappingNotify` / Windows `WM_INPUTLANGCHANGE`)
+    ///
+    /// 창이 없는 일이라 [`Event::window`]는 기본값을 준다.
+    KeyboardChanged,
+
+    /// 모니터 구성이 바뀌었다 — 해상도·대수·배치.
+    ///
+    /// (X11 RandR 알림 / Windows `WM_DISPLAYCHANGE`)
+    ScreenChanged,
 }
 
 impl Event {
@@ -90,6 +116,8 @@ impl Event {
             | Event::Wheel { window, .. }
             | Event::FocusLost { window }
             | Event::Destroyed { window } => *window,
+            // 창에 매이지 않은 일. 받는 쪽이 창으로 가르지 않게 기본값을 준다.
+            Event::KeyboardChanged | Event::ScreenChanged => WindowId::default(),
         }
     }
 

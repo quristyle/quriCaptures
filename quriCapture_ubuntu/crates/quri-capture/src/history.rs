@@ -19,17 +19,13 @@
 use std::path::{Path, PathBuf};
 
 use qc_core::image::{CpuImage, Rect};
-use qc_ui::x11::SharedX11;
 use qc_core::common::logger::local_datetime;
 use qc_core::common::paths;
 use qc_core::io::{image_encoder, ImageFormat};
 use qc_core::render::{pixels, theme, widgets as w, SharedFonts};
-use qc_ui::x11::{window as winmod, Keyboard, Surface, X11WindowKind as WindowKind, X11WindowOptions as WindowOptions};
+use qc_ui::{Event, Key, MouseButton, Ui, WindowId, WindowKind, WindowOptions};
 use qc_core::{qc_debug, qc_warn};
 use tiny_skia::Pixmap;
-use x11rb::connection::Connection;
-use x11rb::protocol::xproto::Window;
-use x11rb::protocol::Event;
 
 pub const MAX_ENTRIES: usize = 20;
 const THUMB_SIDE: u32 = 320;
@@ -190,10 +186,10 @@ const GAP: f32 = 12.0;
 const HEADER_H: f32 = 44.0;
 
 pub struct HistoryWindow {
-    x11: SharedX11,
-    window: Window,
-    surface: Surface,
-    keyboard: Keyboard,
+    window: WindowId,
+    /// 지금 창 크기. 스크롤 한계와 열 수를 셀 때 쓴다 — 표면에서 매번
+    /// 물어보면 `ui` 를 빌려야 해서, 바뀔 때마다 여기 적어 둔다.
+    size: (u32, u32),
     /// 썸네일을 그릴 준비가 된 형태로 캐시해 둔다. 스크롤할 때마다
     /// RGBA를 다시 옮기면 눈에 띄게 끊긴다.
     thumbs: Vec<(u64, Pixmap)>,
@@ -206,8 +202,8 @@ pub struct HistoryWindow {
 }
 
 impl HistoryWindow {
-    pub fn open(x11: SharedX11, store: &HistoryStore) -> Result<HistoryWindow, String> {
-        let screen = x11.refresh_screen_size();
+    pub fn open(ui: &mut Ui, store: &HistoryStore) -> Result<HistoryWindow, String> {
+        let screen = ui.screen_rect();
         let width = (CELL_W * 3.0 + GAP * 4.0 + 14.0) as i32;
         let height = 540.min(screen.height() - 120);
         let rect = Rect::from_xywh(
@@ -216,16 +212,18 @@ impl HistoryWindow {
             width,
             height,
         );
-        let window = winmod::create(
-            &x11,
-            WindowOptions::new(WindowKind::Normal, rect, "quriCapture — 최근 캡처"),
-        )?;
-        winmod::map(&x11, window);
-        let keyboard = Keyboard::new(x11.clone());
-        let surface = Surface::new(x11.clone(), window, width as u32, height as u32)?;
+        let window = ui
+            .create_window(WindowOptions::new(
+                WindowKind::Normal,
+                rect,
+                "quriCapture — 최근 캡처",
+            ))?
+            .id();
+        ui.show(window);
 
         let mut w = HistoryWindow {
-            x11, window, surface, keyboard,
+            window,
+            size: (width as u32, height as u32),
             thumbs: Vec::new(), scroll: 0.0, hover: None, selected: None,
             columns: 3, content_height: 0.0, closed: false,
         };
@@ -233,7 +231,7 @@ impl HistoryWindow {
         Ok(w)
     }
 
-    pub fn window(&self) -> Window { self.window }
+    pub fn window(&self) -> WindowId { self.window }
 
     /// 목록이 바뀌었을 때 썸네일 캐시를 맞춘다.
     pub fn rebuild(&mut self, store: &HistoryStore) {
@@ -248,76 +246,67 @@ impl HistoryWindow {
 
     pub fn handle_event(
         &mut self,
+        ui: &mut Ui,
         event: &Event,
         store: &HistoryStore,
         fonts: &SharedFonts,
     ) -> HistoryAction {
-        match event {
-            Event::Expose(e) if e.window == self.window => {
-                self.redraw(store, fonts);
-            }
-            Event::ConfigureNotify(e) if e.window == self.window => {
-                if self.surface.resize(e.width as u32, e.height as u32) {
-                    self.redraw(store, fonts);
+        if event.window() != self.window {
+            return HistoryAction::None;
+        }
+        match *event {
+            Event::Expose { .. } => self.redraw(ui, store, fonts),
+
+            Event::Resized { width, height, .. } => {
+                if (width, height) != self.size {
+                    self.size = (width, height);
+                    if let Some(s) = ui.surface(self.window) {
+                        s.resize(width, height);
+                    }
+                    self.redraw(ui, store, fonts);
                 }
             }
-            Event::ClientMessage(e)
-                if e.window == self.window
-                    && e.data.as_data32()[0] == self.x11.atoms.WM_DELETE_WINDOW =>
-            {
+
+            Event::CloseRequested { .. } => {
                 self.closed = true;
                 return HistoryAction::Closed;
             }
-            Event::KeyPress(e) if e.event == self.window => {
-                let sym = self.keyboard.keysym(e.detail, u16::from(e.state));
-                return self.on_key(sym, store, fonts);
-            }
-            Event::MotionNotify(e) if e.event == self.window => {
-                let mut last = (e.event_x as f32, e.event_y as f32);
-                while let Ok(Some(Event::MotionNotify(m))) = self.x11.conn.poll_for_event() {
-                    if m.event == self.window {
-                        last = (m.event_x as f32, m.event_y as f32);
-                    }
-                }
-                let h = self.cell_at(last.0, last.1, store.len());
+
+            Event::KeyDown { key, .. } => return self.on_key(ui, key, store, fonts),
+
+            Event::MouseMove { x, y, .. } => {
+                let h = self.cell_at(x, y, store.len());
                 if h != self.hover {
                     self.hover = h;
-                    self.redraw(store, fonts);
+                    self.redraw(ui, store, fonts);
                 }
             }
-            Event::ButtonPress(e) if e.event == self.window => {
-                let (x, y) = (e.event_x as f32, e.event_y as f32);
-                match e.detail {
-                    1 => {
-                        self.selected = self.cell_at(x, y, store.len());
-                        self.redraw(store, fonts);
-                    }
-                    3 => {
-                        self.selected = self.cell_at(x, y, store.len());
-                        self.redraw(store, fonts);
-                        if let Some(i) = self.selected {
-                            if let Some(entry) = store.entries().get(i) {
-                                return self.context_menu(
-                                    fonts,
-                                    entry,
-                                    (e.root_x as i32, e.root_y as i32),
-                                );
-                            }
+
+            Event::MouseDown { x, y, button, .. } => match button {
+                MouseButton::Left => {
+                    self.selected = self.cell_at(x, y, store.len());
+                    self.redraw(ui, store, fonts);
+                }
+                MouseButton::Right => {
+                    self.selected = self.cell_at(x, y, store.len());
+                    self.redraw(ui, store, fonts);
+                    if let Some(i) = self.selected {
+                        if let Some(entry) = store.entries().get(i) {
+                            // 메뉴는 화면 좌표에 띄운다.
+                            let at = ui.window_to_screen(self.window, x as i32, y as i32);
+                            return self.context_menu(ui, fonts, entry, at);
                         }
                     }
-                    4 | 5 => {
-                        let dir = if e.detail == 4 { -1.0 } else { 1.0 };
-                        self.scroll_by(dir * 70.0);
-                        self.redraw(store, fonts);
-                    }
-                    _ => {}
                 }
+                MouseButton::Middle => {}
+            },
+
+            Event::Wheel { delta, .. } => {
+                // 위로 굴리면 양수 — 목록은 위로 올라가야 하므로 뒤집는다.
+                self.scroll_by(-delta as f32 * 70.0);
+                self.redraw(ui, store, fonts);
             }
-            Event::ButtonRelease(e) if e.event == self.window && e.detail == 1 => {
-                // 더블클릭 판정은 X가 해 주지 않는다. 두 번째 누름의 시각
-                // 차이로 가른다 — 여기서는 눌렀다 뗀 쌍이 짧게 두 번 오는지를 본다.
-                let _ = e;
-            }
+
             _ => {}
         }
         HistoryAction::None
@@ -331,38 +320,43 @@ impl HistoryWindow {
         }
     }
 
-    fn on_key(&mut self, sym: u32, store: &HistoryStore, fonts: &SharedFonts) -> HistoryAction {
-        use qc_core::app::hotkey::keysym;
+    fn on_key(
+        &mut self,
+        ui: &mut Ui,
+        key: Key,
+        store: &HistoryStore,
+        fonts: &SharedFonts,
+    ) -> HistoryAction {
         let n = store.len();
-        match sym {
-            keysym::ESCAPE => {
+        match key {
+            Key::Escape => {
                 self.closed = true;
                 return HistoryAction::Closed;
             }
-            keysym::RETURN => return self.activate_selected(store),
-            keysym::DELETE => {
+            Key::Enter => return self.activate_selected(store),
+            Key::Delete => {
                 if let Some(e) = self.selected.and_then(|i| store.entries().get(i)) {
                     return HistoryAction::Remove(e.id);
                 }
             }
-            keysym::LEFT | keysym::RIGHT | keysym::UP | keysym::DOWN if n > 0 => {
-                let step: i32 = match sym {
-                    keysym::LEFT => -1,
-                    keysym::RIGHT => 1,
-                    keysym::UP => -(self.columns as i32),
+            Key::Left | Key::Right | Key::Up | Key::Down if n > 0 => {
+                let step: i32 = match key {
+                    Key::Left => -1,
+                    Key::Right => 1,
+                    Key::Up => -(self.columns as i32),
                     _ => self.columns as i32,
                 };
                 let cur = self.selected.unwrap_or(0) as i32;
                 self.selected = Some((cur + step).clamp(0, n as i32 - 1) as usize);
                 self.ensure_visible();
-                self.redraw(store, fonts);
+                self.redraw(ui, store, fonts);
             }
             _ => {}
         }
         HistoryAction::None
     }
 
-    fn context_menu(&self, fonts: &SharedFonts, entry: &Entry, at: (i32, i32)) -> HistoryAction {
+    fn context_menu(&self, ui: &mut Ui, fonts: &SharedFonts, entry: &Entry, at: (i32, i32)) -> HistoryAction {
         use crate::popup::Item;
         let has_file = entry.exists();
         let items = vec![
@@ -374,7 +368,7 @@ impl HistoryWindow {
             Item::new("파일 위치 열기").enabled(!entry.cached && has_file),
             Item::new("목록에서 지우기").accel("Delete"),
         ];
-        match crate::popup::run(&self.x11, fonts, &items, at) {
+        match crate::popup::run(ui, fonts, &items, at) {
             Some(0) => HistoryAction::Open(entry.id),
             Some(1) => HistoryAction::Copy(entry.id),
             Some(2) => HistoryAction::SaveAs(entry.id),
@@ -386,7 +380,7 @@ impl HistoryWindow {
     }
 
     fn scroll_by(&mut self, dy: f32) {
-        let max = (self.content_height - (self.surface.height() as f32 - HEADER_H)).max(0.0);
+        let max = (self.content_height - (self.size.1 as f32 - HEADER_H)).max(0.0);
         self.scroll = (self.scroll + dy).clamp(0.0, max);
     }
 
@@ -394,7 +388,7 @@ impl HistoryWindow {
         let Some(i) = self.selected else { return };
         let row = (i / self.columns.max(1)) as f32;
         let top = row * (CELL_H + GAP);
-        let view = self.surface.height() as f32 - HEADER_H;
+        let view = self.size.1 as f32 - HEADER_H;
         if top < self.scroll {
             self.scroll = top;
         } else if top + CELL_H > self.scroll + view {
@@ -422,18 +416,25 @@ impl HistoryWindow {
         (idx < count).then_some(idx)
     }
 
-    pub fn redraw(&mut self, store: &HistoryStore, fonts: &SharedFonts) {
-        let (vw, vh) = (self.surface.width() as f32, self.surface.height() as f32);
+    pub fn redraw(&mut self, ui: &mut Ui, store: &HistoryStore, fonts: &SharedFonts) {
+        let (vw, vh) = (self.size.0 as f32, self.size.1 as f32);
         self.columns = (((vw - GAP) / (CELL_W + GAP)).floor() as usize).max(1);
         let rows = (store.len() + self.columns - 1) / self.columns.max(1);
         self.content_height = rows as f32 * (CELL_H + GAP) + GAP;
 
-        let pm = &mut self.surface.pixmap;
+        // 픽스맵을 잠시 떼어 낸다 — 그리는 동안 `self` 를 통째로 빌려야 해서
+        // 표면 빌림과 겹치지 않게 한다.
+        let Some(mut pm) = ui
+            .surface(self.window)
+            .map(|s| std::mem::replace(s.pixmap(), tiny_skia::Pixmap::new(1, 1).unwrap()))
+        else {
+            return;
+        };
         pm.fill(theme::bg());
 
         // 머리글
-        w::fill_rect(pm, w::rect(0.0, 0.0, vw, HEADER_H), theme::bg_raised());
-        w::separator(pm, 0.0, vw, HEADER_H - 1.0);
+        w::fill_rect(&mut pm, w::rect(0.0, 0.0, vw, HEADER_H), theme::bg_raised());
+        w::separator(&mut pm, 0.0, vw, HEADER_H - 1.0);
         let title = if store.is_empty() {
             "최근 캡처 — 아직 없습니다".to_string()
         } else {
@@ -443,13 +444,13 @@ impl HistoryWindow {
                 store.memory_bytes() as f64 / (1024.0 * 1024.0)
             )
         };
-        fonts.draw_top_left(pm, &title, GAP, 13.0, theme::FONT_SIZE, false, theme::text_dim());
+        fonts.draw_top_left(&mut pm, &title, GAP, 13.0, theme::FONT_SIZE, false, theme::text_dim());
 
         if store.is_empty() {
             let msg = "캡처하면 여기에 쌓입니다. 프로그램을 끄면 목록은 비워집니다.";
             let tw = fonts.measure(msg, theme::FONT_SIZE, false);
-            fonts.draw_top_left(pm, msg, (vw - tw) / 2.0, vh / 2.0 - 10.0, theme::FONT_SIZE, false, theme::text_faint());
-            self.surface.present_all();
+            fonts.draw_top_left(&mut pm, msg, (vw - tw) / 2.0, vh / 2.0 - 10.0, theme::FONT_SIZE, false, theme::text_faint());
+            put_back(ui, self.window, pm);
             return;
         }
 
@@ -472,9 +473,9 @@ impl HistoryWindow {
             } else {
                 theme::bg_raised()
             };
-            w::fill_rounded(pm, cell, 8.0, bg);
+            w::fill_rounded(&mut pm, cell, 8.0, bg);
             if selected {
-                w::stroke_rounded(pm, cell, 8.0, theme::accent(), 2.0);
+                w::stroke_rounded(&mut pm, cell, 8.0, theme::accent(), 2.0);
             }
 
             // 썸네일 — 칸 안에 비율을 지켜 넣는다.
@@ -486,9 +487,9 @@ impl HistoryWindow {
                 let dh = (thumb.height() as f32 * s) as u32;
                 let dx = (x + 8.0 + (area_w - dw as f32) / 2.0) as i32;
                 let dy = (y + 8.0 + (area_h - dh as f32) / 2.0) as i32;
-                blit_scaled(pm, thumb, dx, dy, dw, dh);
+                blit_scaled(&mut pm, thumb, dx, dy, dw, dh);
                 w::stroke_rect(
-                    pm,
+                    &mut pm,
                     w::rect(dx as f32 - 0.5, dy as f32 - 0.5, dw as f32 + 1.0, dh as f32 + 1.0),
                     theme::rgba(0xFF, 0xFF, 0xFF, 0x30),
                     1.0,
@@ -496,16 +497,16 @@ impl HistoryWindow {
             }
 
             let line = format!("{}  {}×{}", entry.when, entry.width, entry.height);
-            fonts.draw_top_left(pm, &line, x + 10.0, y + CELL_H - 34.0, theme::FONT_SIZE_SMALL, false, theme::text());
+            fonts.draw_top_left(&mut pm, &line, x + 10.0, y + CELL_H - 34.0, theme::FONT_SIZE_SMALL, false, theme::text());
             let sub = fonts.ellipsize(&entry.label, theme::FONT_SIZE_SMALL, false, CELL_W - 20.0);
-            fonts.draw_top_left(pm, &sub, x + 10.0, y + CELL_H - 19.0, theme::FONT_SIZE_SMALL, false, theme::text_faint());
+            fonts.draw_top_left(&mut pm, &sub, x + 10.0, y + CELL_H - 19.0, theme::FONT_SIZE_SMALL, false, theme::text_faint());
         }
 
         // 스크롤 막대
         let view = vh - HEADER_H;
         if self.content_height > view {
             w::scrollbar(
-                pm,
+                &mut pm,
                 w::rect(vw - 9.0, HEADER_H + 4.0, 5.0, view - 8.0),
                 self.scroll,
                 view,
@@ -513,13 +514,15 @@ impl HistoryWindow {
                 1.0,
             );
         }
-        self.surface.present_all();
+        put_back(ui, self.window, pm);
     }
 }
 
-impl Drop for HistoryWindow {
-    fn drop(&mut self) {
-        winmod::destroy(&self.x11, self.window);
+/// 떼어 냈던 픽스맵을 표면에 돌려놓고 올린다.
+fn put_back(ui: &mut Ui, window: WindowId, pm: Pixmap) {
+    if let Some(s) = ui.surface(window) {
+        *s.pixmap() = pm;
+        s.present_all();
     }
 }
 

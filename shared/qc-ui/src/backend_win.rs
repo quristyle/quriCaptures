@@ -501,6 +501,10 @@ impl Backend {
         }
     }
 
+    pub fn push_back(&mut self, event: Event) {
+        QUEUE.with(|q| q.borrow_mut().push_front(event));
+    }
+
     pub fn wait(&mut self, waker: &Waker, timeout: Option<Duration>) {
         if QUEUE.with(|q| !q.borrow().is_empty()) {
             return;
@@ -839,12 +843,12 @@ unsafe extern "system" fn wnd_proc(
             let vk = VIRTUAL_KEY(wparam.0 as u16);
             let mods = modifiers();
             if let Some(k) = special_key(vk) {
-                push(Event::KeyDown { window: id, key: k, mods, text: None });
+                push(Event::KeyDown { window: id, key: k, mods, text: None, native: vk.0 as u32 });
                 return LRESULT(0);
             }
             if mods.ctrl || mods.alt {
                 if let Some(c) = char_for_vk(vk) {
-                    push(Event::KeyDown { window: id, key: Key::Char(c), mods, text: None });
+                    push(Event::KeyDown { window: id, key: Key::Char(c), mods, text: None, native: vk.0 as u32 });
                 }
                 return LRESULT(0);
             }
@@ -858,6 +862,9 @@ unsafe extern "system" fn wnd_proc(
                         key: Key::Char(c.to_lowercase().next().unwrap_or(c)),
                         mods: modifiers(),
                         text: Some(c),
+                        // WM_CHAR 는 가상 키를 주지 않는다. 단축키 녹화는
+                        // WM_KEYDOWN 갈래로만 오므로 여기서는 쓰지 않는다.
+                        native: 0,
                     });
                 }
             }

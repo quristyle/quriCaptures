@@ -198,6 +198,10 @@ impl Backend {
         }
     }
 
+    pub fn push_back(&mut self, event: Event) {
+        self.pending.push_front(event);
+    }
+
     pub fn wait(&mut self, waker: &Waker, timeout: Option<Duration>) {
         use std::os::unix::io::AsRawFd;
         let _ = self.x11.conn.flush();
@@ -233,6 +237,10 @@ impl Backend {
             Some(t) => (t.dst_x as i32, t.dst_y as i32),
             None => (x, y),
         }
+    }
+
+    pub fn x11(&self) -> SharedX11 {
+        self.x11.clone()
     }
 
     pub fn window_rect(&self, window: WindowId) -> Rect {
@@ -367,11 +375,17 @@ impl Backend {
                 Event::CloseRequested { window: id(e.window) }
             }
             XEvent::DestroyNotify(e) => Event::Destroyed { window: id(e.window) },
-            XEvent::MappingNotify(_) => {
-                // 키보드 배열이 바뀌었다. 번역표를 다시 읽고 삼킨다.
+            XEvent::MappingNotify(e) => {
+                // 번역표를 다시 읽는다. 포인터 매핑만 바뀐 것은 키와 무관하다.
                 self.keyboard.refresh();
-                return None;
+                if e.request == x11rb::protocol::xproto::Mapping::POINTER {
+                    return None;
+                }
+                // 전역 단축키를 쥔 쪽이 다시 잡아야 한다. 한 번 바뀔 때
+                // 알림이 여러 번 오므로, 받는 쪽은 모아서 한 번만 처리할 것.
+                Event::KeyboardChanged
             }
+            XEvent::RandrScreenChangeNotify(_) | XEvent::RandrNotify(_) => Event::ScreenChanged,
             XEvent::KeyPress(e) => {
                 let state = u16::from(e.state);
                 let sym = self.keyboard.keysym(e.detail, state);
@@ -381,6 +395,9 @@ impl Backend {
                     key: key_from_keysym(if base != 0 { base } else { sym }),
                     mods: mods_from(state),
                     text: self.keyboard.char_for(sym, state).filter(|c| !c.is_control()),
+                    // 단축키 녹화용 — Shift 를 뗀 기본 keysym. 'S' 가 아니라
+                    // 's' 로 적어야 설정 파일이 일관된다.
+                    native: if base != 0 { base } else { sym },
                 }
             }
             XEvent::ButtonPress(e) => match e.detail {

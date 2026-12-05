@@ -8,14 +8,9 @@
 //! 따라 **데스크톱이 그린다**(`tray.rs`). 같은 모양으로 맞추려 들면
 //! 데스크톱 테마와 어긋나서 오히려 이상해진다.
 
-use qc_core::app::hotkey::keysym;
 use qc_core::image::Rect;
-use qc_ui::x11::SharedX11;
 use qc_core::render::{theme, widgets as w, SharedFonts};
-use qc_ui::x11::{window as winmod, Keyboard, Surface, X11WindowKind as WindowKind, X11WindowOptions as WindowOptions};
-use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{ConnectionExt as _, EventMask, GrabMode};
-use x11rb::protocol::Event;
+use qc_ui::{Event, Key, Surface, Ui, WindowId, WindowKind, WindowOptions};
 
 pub struct Item {
     pub label: String,
@@ -50,7 +45,7 @@ const PAD_H: f32 = 14.0;
 /// 메뉴를 띄우고 고를 때까지 돈다. 고른 항목의 번호(구분선 포함 인덱스),
 /// 취소하면 `None`.
 pub fn run(
-    x11: &SharedX11,
+    ui: &mut Ui,
     fonts: &SharedFonts,
     items: &[Item],
     at: (i32, i32),
@@ -72,104 +67,91 @@ pub fn run(
     }
 
     // 화면 밖으로 넘어가면 반대쪽으로 붙인다.
-    let screen = x11.refresh_screen_size();
+    let screen = ui.screen_rect();
     let mut x = at.0;
     let mut y = at.1;
-    if x + width as i32 > screen.right { x = (at.0 - width as i32).max(screen.left); }
-    if y + height as i32 > screen.bottom { y = (at.1 - height as i32).max(screen.top); }
+    if x + width as i32 > screen.right {
+        x = (at.0 - width as i32).max(screen.left);
+    }
+    if y + height as i32 > screen.bottom {
+        y = (at.1 - height as i32).max(screen.top);
+    }
 
     let rect = Rect::from_xywh(x, y, width as i32, height as i32);
-    let window = winmod::create(x11, WindowOptions::new(WindowKind::Overlay, rect, "quriCapture 메뉴")).ok()?;
-    winmod::map(x11, window);
+    let window = ui
+        .create_window(WindowOptions::new(WindowKind::Popup, rect, "quriCapture 메뉴"))
+        .ok()?
+        .id();
+    ui.show(window);
 
-    // 바깥을 눌렀을 때도 알아야 하므로 포인터를 잡는다.
-    let grabbed = x11
-        .conn
-        .grab_pointer(
-            true, window,
-            EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION,
-            GrabMode::ASYNC, GrabMode::ASYNC, x11rb::NONE, x11rb::NONE, x11rb::CURRENT_TIME,
-        )
-        .ok()
-        .and_then(|c| c.reply().ok())
-        .map(|r| r.status == x11rb::protocol::xproto::GrabStatus::SUCCESS)
-        .unwrap_or(false);
-    let _ = x11.conn.grab_keyboard(true, window, x11rb::CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC);
-    winmod::focus(x11, window);
-
-    let mut surface = Surface::new(x11.clone(), window, width as u32, height as u32).ok()?;
-    let keyboard = Keyboard::new(x11.clone());
+    // 바깥을 눌렀을 때도 알아야 하므로 입력을 독차지한다.
+    ui.grab_input(window);
+    ui.raise(window);
 
     let mut hover: Option<usize> = None;
     let mut result: Option<usize> = None;
+    redraw(ui, window, fonts, items, hover);
 
-    draw(&mut surface, fonts, items, hover);
-    surface.present_all();
-
+    let waker = qc_core::common::Waker::new();
     loop {
-        let Ok(event) = x11.conn.wait_for_event() else { break };
-        match event {
-            Event::Expose(_) => {
-                draw(&mut surface, fonts, items, hover);
-                surface.present_all();
+        let Some(event) = ui.poll_event() else {
+            if let Some(w) = &waker {
+                ui.wait(w, Some(std::time::Duration::from_millis(50)));
             }
-            Event::MotionNotify(e) => {
-                let mut last = (e.event_x as i32, e.event_y as i32);
-                let mut inside = e.event == window;
-                while let Ok(Some(Event::MotionNotify(m))) = x11.conn.poll_for_event() {
-                    last = (m.event_x as i32, m.event_y as i32);
-                    inside = m.event == window;
-                }
-                let h = if inside { item_at(items, last.0 as f32, last.1 as f32, width) } else { None };
+            continue;
+        };
+
+        // 안쪽인지는 **좌표로** 본다. 입력을 잡고 있으면 바깥에서 난 일도
+        // 우리 창 이름으로 올라오므로, 창 번호만 봐서는 가릴 수 없다.
+        let inside = |px: f32, py: f32| px >= 0.0 && py >= 0.0 && px < width && py < height;
+
+        match event {
+            Event::Expose { .. } => redraw(ui, window, fonts, items, hover),
+
+            Event::MouseMove { x: px, y: py, .. } => {
+                let h = if inside(px, py) { item_at(items, px, py, width) } else { None };
                 if h != hover {
                     hover = h;
-                    draw(&mut surface, fonts, items, hover);
-                    surface.present_all();
+                    redraw(ui, window, fonts, items, hover);
                 }
             }
-            Event::ButtonPress(e) => {
-                let (lx, ly) = (e.event_x as i32, e.event_y as i32);
-                let inside = lx >= 0 && ly >= 0 && lx < width as i32 && ly < height as i32 && e.event == window;
-                if !inside {
+
+            Event::MouseDown { x: px, y: py, .. } => {
+                if !inside(px, py) {
                     break; // 바깥을 눌렀다 = 취소
                 }
             }
-            Event::ButtonRelease(e) => {
-                let (lx, ly) = (e.event_x as i32, e.event_y as i32);
-                if e.event == window {
-                    if let Some(i) = item_at(items, lx as f32, ly as f32, width) {
-                        result = Some(i);
-                    }
+
+            Event::MouseUp { x: px, y: py, .. } => {
+                if inside(px, py) {
+                    result = item_at(items, px, py, width);
                 }
                 break;
             }
-            Event::KeyPress(e) => {
-                let sym = keyboard.keysym(e.detail, u16::from(e.state));
-                match sym {
-                    keysym::ESCAPE => break,
-                    keysym::RETURN => {
-                        result = hover;
-                        break;
-                    }
-                    keysym::UP | keysym::DOWN => {
-                        let dir: i32 = if sym == keysym::UP { -1 } else { 1 };
-                        hover = step(items, hover, dir);
-                        draw(&mut surface, fonts, items, hover);
-                        surface.present_all();
-                    }
-                    _ => {}
+
+            Event::KeyDown { key, .. } => match key {
+                Key::Escape => break,
+                Key::Enter => {
+                    result = hover;
+                    break;
                 }
-            }
+                Key::Up | Key::Down => {
+                    let dir: i32 = if key == Key::Up { -1 } else { 1 };
+                    hover = step(items, hover, dir);
+                    redraw(ui, window, fonts, items, hover);
+                }
+                _ => {}
+            },
+
+            // 포커스를 잃었다 — 다른 창이 가져갔다는 뜻이니 접는다.
+            Event::FocusLost { .. } => break,
+
             _ => {}
         }
     }
 
-    if grabbed {
-        let _ = x11.conn.ungrab_pointer(x11rb::CURRENT_TIME);
-    }
-    let _ = x11.conn.ungrab_keyboard(x11rb::CURRENT_TIME);
-    drop(surface);
-    winmod::destroy(x11, window);
+    ui.release_input();
+    ui.destroy_window(window);
     result
 }
 
@@ -214,10 +196,20 @@ fn step(items: &[Item], from: Option<usize>, dir: i32) -> Option<usize> {
     Some(usable[next])
 }
 
+/// 표면을 꺼내 그리고 올린다.
+///
+/// 픽스맵을 잠시 떼어 내는 것은 빌림 때문이다 — `ui.surface()` 가 `ui` 를
+/// 빌리고 있으면 그리는 동안 `ui` 를 못 쓴다.
+fn redraw(ui: &mut Ui, window: WindowId, fonts: &SharedFonts, items: &[Item], hover: Option<usize>) {
+    let Some(surface) = ui.surface(window) else { return };
+    draw(surface, fonts, items, hover);
+    surface.present_all();
+}
+
 fn draw(surface: &mut Surface, fonts: &SharedFonts, items: &[Item], hover: Option<usize>) {
     let width = surface.width() as f32;
     let height = surface.height() as f32;
-    let pm = &mut surface.pixmap;
+    let pm = surface.pixmap();
     pm.fill(theme::rgba(0, 0, 0, 0));
 
     let all = w::rect(0.0, 0.0, width, height);
