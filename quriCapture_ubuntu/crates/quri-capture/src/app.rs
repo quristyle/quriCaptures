@@ -961,7 +961,12 @@ impl App {
 
     fn on_tray_command(&mut self, cmd: TrayCommand) {
         match cmd {
-            TrayCommand::Capture(mode) => self.start_capture(mode),
+            TrayCommand::Capture { mode, from_menu } => {
+                if from_menu {
+                    wait_for_tray_menu_to_close();
+                }
+                self.start_capture(mode)
+            }
             TrayCommand::CaptureDelayed(secs) => {
                 self.pending_capture =
                     Some((Instant::now() + Duration::from_secs(secs as u64), CaptureMode::Region));
@@ -1172,4 +1177,28 @@ fn window_of(event: &Event) -> Option<u32> {
         Event::UnmapNotify(e) => e.window,
         _ => return None,
     })
+}
+
+/// 트레이 메뉴가 화면에서 사라지기를 기다린다.
+///
+/// 메뉴에서 캡처를 고르면 **메뉴가 그림에 같이 찍힌다.** 데스크톱이
+/// 메뉴를 접는 것과 우리가 화면을 얼리는 것이 동시에 일어나기 때문이다.
+/// 영역 선택은 얼린 배경 위에서 고르므로 그 한 장에 메뉴가 박히고,
+/// 모니터·창 캡처도 마찬가지다.
+///
+/// **기다리는 것 말고는 길이 없다.** 메뉴를 그리는 쪽은 데스크톱이고
+/// (StatusNotifierItem — 우리는 항목 목록만 넘긴다), 그것이 다 접혔다는
+/// 신호가 우리에게 오지 않는다. DBusMenu 규약에 닫힘 이벤트가 있지만
+/// ksni가 올려 주지 않고, GNOME의 메뉴는 셸이 자기 안에서 그리는 것이라
+/// X11로 창을 찾아볼 수도 없다.
+///
+/// 값은 GNOME 셸의 팝업 접힘 애니메이션(`POPUP_ANIMATION_TIME`, 150ms)에
+/// 한 프레임 남짓을 더해 잡았다. 짧으면 메뉴 잔상이 남고, 길면 눌렀는데
+/// 반응이 없는 것처럼 느껴진다.
+///
+/// 단축키로 부를 때는 이 길로 오지 않는다 — 메뉴가 없으니 기다릴 이유도 없다.
+fn wait_for_tray_menu_to_close() {
+    const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
+    qc_debug!("트레이 메뉴가 접히기를 {}ms 기다립니다", SETTLE.as_millis());
+    std::thread::sleep(SETTLE);
 }

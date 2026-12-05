@@ -25,7 +25,12 @@ use qc_core::common::Waker;
 /// 트레이에서 들어오는 요청.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TrayCommand {
-    Capture(CaptureMode),
+    Capture {
+        mode: CaptureMode,
+        /// 메뉴에서 고른 것인지. 그렇다면 메뉴가 화면에서 사라질 때까지
+        /// 기다렸다 찍어야 한다 — 안 그러면 메뉴가 그림에 같이 들어간다.
+        from_menu: bool,
+    },
     /// 초 단위 지연 뒤 영역 캡처.
     CaptureDelayed(u32),
     ToggleClipboard,
@@ -107,7 +112,7 @@ impl ksni::Tray for QuriTray {
 
     /// 왼쪽 클릭 — 영역 캡처. 가장 자주 쓰는 것을 한 번에 둔다.
     fn activate(&mut self, _x: i32, _y: i32) {
-        self.send(TrayCommand::Capture(CaptureMode::Region));
+        self.send(TrayCommand::Capture { mode: CaptureMode::Region, from_menu: false });
     }
 
     /// 가운데 클릭 — 최근 캡처.
@@ -147,25 +152,25 @@ impl ksni::Tray for QuriTray {
         vec![
             StandardItem {
                 label: format!("영역 선택 캡처\t{}", or_dash(&s.hotkey_region)),
-                activate: Box::new(|t: &mut Self| t.send(TrayCommand::Capture(CaptureMode::Region))),
+                activate: Box::new(|t: &mut Self| t.send(TrayCommand::Capture { mode: CaptureMode::Region, from_menu: true })),
                 ..Default::default()
             }
             .into(),
             StandardItem {
                 label: format!("커서가 있는 모니터\t{}", or_dash(&s.hotkey_monitor)),
-                activate: Box::new(|t: &mut Self| t.send(TrayCommand::Capture(CaptureMode::Monitor))),
+                activate: Box::new(|t: &mut Self| t.send(TrayCommand::Capture { mode: CaptureMode::Monitor, from_menu: true })),
                 ..Default::default()
             }
             .into(),
             StandardItem {
                 label: format!("활성 창\t{}", or_dash(&s.hotkey_window)),
-                activate: Box::new(|t: &mut Self| t.send(TrayCommand::Capture(CaptureMode::Window))),
+                activate: Box::new(|t: &mut Self| t.send(TrayCommand::Capture { mode: CaptureMode::Window, from_menu: true })),
                 ..Default::default()
             }
             .into(),
             StandardItem {
                 label: format!("직전 영역 다시\t{}", or_dash(&s.hotkey_repeat)),
-                activate: Box::new(|t: &mut Self| t.send(TrayCommand::Capture(CaptureMode::Repeat))),
+                activate: Box::new(|t: &mut Self| t.send(TrayCommand::Capture { mode: CaptureMode::Repeat, from_menu: true })),
                 ..Default::default()
             }
             .into(),
