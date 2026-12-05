@@ -404,7 +404,8 @@ impl EditorWindow {
                 }
             }
 
-            Event::CloseRequested { .. } => return self.close_tab(ui, self.active),
+            // 제목 표시줄의 X. 툴바의 닫기 단추와 같은 뜻이다 — 창을 닫는다.
+            Event::CloseRequested { .. } => return self.close_window(ui),
 
             Event::KeyDown { key, mods, text, .. } => return self.on_key(ui, key, mods, text),
 
@@ -1172,6 +1173,33 @@ impl EditorWindow {
         Request::None
     }
 
+    /// 편집 창을 통째로 닫는다.
+    ///
+    /// 툴바 맨 오른쪽 단추가 이것이다. 탭마다 닫기 단추가 따로 있으므로
+    /// (`Item::TabClose`) 여기까지 탭 하나만 닫으면 창을 닫을 길이 없다.
+    ///
+    /// 저장하지 않은 탭은 **한 번만 묻는다.** 탭마다 물으면 다섯 개를
+    /// 닫을 때 다섯 번 눌러야 한다.
+    pub fn close_window(&mut self, ui: &mut Ui) -> Request {
+        let dirty = self.tabs.iter().filter(|t| t.doc.dirty()).count();
+        if dirty > 0 {
+            let msg = if dirty == 1 {
+                "저장하지 않은 편집이 있습니다.\n그대로 닫을까요?".to_string()
+            } else {
+                format!("저장하지 않은 탭이 {dirty}개 있습니다.\n그대로 닫을까요?")
+            };
+            if !dialogs::confirm("quriEditor", &msg) {
+                return Request::None;
+            }
+        }
+        qc_info!("편집 창을 닫습니다 (탭 {}개)", self.tabs.len());
+        self.tabs.clear();
+        self.active = 0;
+        ui.hide(self.window);
+        self.closed = true;
+        Request::Idle
+    }
+
     fn activate(&mut self, ui: &mut Ui, item: Item) -> Request {
         match item {
             Item::Tool(t) => {
@@ -1233,7 +1261,7 @@ impl EditorWindow {
                 self.drag_alpha(self.hover_at.0);
                 Request::None
             }
-            Item::Close => self.close_tab(ui, self.active),
+            Item::Close => self.close_window(ui),
             Item::Tab(i) => {
                 if i < self.tabs.len() {
                     self.active = i;
@@ -1519,7 +1547,7 @@ impl EditorWindow {
 
         // 5) 오른쪽 묶음은 끝에서부터 역순으로 붙인다.
         let right_items: [(Item, Icon, &str, bool); 4] = [
-            (Item::Close, Icon::Close, "탭 닫기  Ctrl+W", true),
+            (Item::Close, Icon::Close, "편집 창 닫기", true),
             (Item::SaveAs, Icon::SaveAs, "다른 이름으로 저장  Ctrl+Shift+S", true),
             (Item::Save, Icon::Save, "설정한 폴더에 저장  Ctrl+S", true),
             (Item::Copy, Icon::Copy, "클립보드로 복사  Ctrl+C", true),
