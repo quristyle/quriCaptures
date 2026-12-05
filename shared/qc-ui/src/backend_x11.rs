@@ -476,7 +476,20 @@ impl Backend {
                 y: e.event_y as f32,
                 mods: mods_from(u16::from(e.state)),
             },
-            XEvent::FocusOut(e) => Event::FocusLost { window: id(e.event) },
+            XEvent::FocusOut(e) => {
+                use x11rb::protocol::xproto::NotifyMode;
+                // 우리가 입력을 잡거나 놓을 때도 FocusOut 이 온다(GRAB /
+                // UNGRAB). 그것은 "포커스를 잃었다"가 아니라 잡는 행위
+                // **자체의 부산물**이다.
+                //
+                // 가리지 않고 올렸더니, 오른쪽 클릭 메뉴가 입력을 잡는
+                // 그 순간 이전 창의 FocusOut 이 메뉴에게 날아들어 **뜨자마자
+                // 닫혔다.** 선택 오버레이도 같은 길에 있었다.
+                if matches!(e.mode, NotifyMode::GRAB | NotifyMode::UNGRAB) {
+                    return None;
+                }
+                Event::FocusLost { window: id(e.event) }
+            }
             _ => return None,
         })
     }

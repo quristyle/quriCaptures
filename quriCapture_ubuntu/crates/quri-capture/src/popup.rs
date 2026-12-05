@@ -86,8 +86,11 @@ pub fn run(
         .id();
     ui.show(window);
 
-    // 바깥을 눌렀을 때도 알아야 하므로 입력을 독차지한다.
-    ui.grab_input(window);
+    // 바깥을 눌렀을 때도 알아야 하므로 입력을 독차지한다. 못 잡으면
+    // 바깥 클릭을 못 보지만 메뉴 자체는 쓸 수 있으니 접지는 않는다.
+    if !ui.grab_input(window) {
+        qc_core::qc_warn!("메뉴가 입력을 잡지 못했습니다 — 다른 프로그램이 쥐고 있습니다");
+    }
     ui.raise(window);
 
     let mut hover: Option<usize> = None;
@@ -167,8 +170,10 @@ pub fn run(
                 _ => {}
             },
 
-            // 포커스를 잃었다 — 다른 창이 가져갔다는 뜻이니 접는다.
-            Event::FocusLost { .. } => break,
+            // 다른 창이 포커스를 가져갔다 — 접는다. **우리 창의 것만**
+            // 본다. 메뉴를 띄우면 그 전에 포커스를 쥐고 있던 창도
+            // FocusOut 을 받는데, 그것까지 세면 뜨자마자 닫힌다.
+            Event::FocusLost { window: w } if w == window => break,
 
             _ => {}
         }

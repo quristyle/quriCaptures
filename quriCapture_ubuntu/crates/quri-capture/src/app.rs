@@ -840,16 +840,6 @@ impl App {
             return;
         }
 
-        if matches!(event, Event::MouseDown { .. } | Event::MouseUp { .. } | Event::MouseMove { .. }) {
-            qc_debug!(
-                "마우스 이벤트 창=0x{:x} 히스토리={:?} 핀={} 설정={:?}",
-                window.0,
-                self.history_window.as_ref().map(|h| h.window().0),
-                self.pins.owns(window),
-                self.settings_window.as_ref().map(|w| w.window().0),
-            );
-        }
-
         // 히스토리 창
         if self.history_window.as_ref().map(|h| h.window()) == Some(window) {
             self.on_history_event(event);

@@ -282,7 +282,7 @@ impl Overlay {
 
                 // 다른 프로그램이 입력을 가로채 갔다. 그 상태로 남아 있으면
                 // 화면을 덮은 채 아무 키도 안 먹는 창이 된다.
-                Event::FocusLost { .. } => {
+                Event::FocusLost { window: w } if w == self.window => {
                     qc_info!("다른 프로그램이 입력을 가져가 선택을 취소합니다");
                     return OverlayResult::Cancelled;
                 }
