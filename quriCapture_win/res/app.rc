@@ -1,0 +1,12 @@
+#include <winresrc.h>
+
+#include "../src/app/Resource.h"
+
+// PerMonitorV2 DPI 인식 + UTF-8 코드페이지 매니페스트를 실행 파일에 포함시킨다.
+// 1 = CREATEPROCESS_MANIFEST_RESOURCE_ID, 24 = RT_MANIFEST
+1 24 "app.manifest"
+
+// 아이콘 원본은 docs/ 에 둔 것 하나뿐이다. res/ 로 복사해 두면 디자인을
+// 손볼 때마다 두 벌이 어긋나므로 여기서 바로 가리킨다.
+// (경로는 이 .rc 파일 기준으로 풀린다.)
+IDI_QURICAPTURE ICON "../docs/favicon_quri_capture.ico"

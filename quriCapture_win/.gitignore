@@ -1,0 +1,9 @@
+build/
+out/
+.vs/
+*.user
+*.suo
+*.png
+*.jpg
+*.log
+CMakeUserPresets.json

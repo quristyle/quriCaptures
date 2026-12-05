@@ -1,1 +1,72 @@
 # quriCaptures
+
+가벼운 화면 캡처 도구. OS별로 따로 구현했고, **구성과 동작은 서로 맞췄다.**
+
+| 폴더 | 대상 | 언어 / 스택 |
+|---|---|---|
+| [`shared`](shared) | **두 OS 공용** | Rust · tiny-skia (편집기와 그 아래 두 층) |
+| [`quriCapture_ubuntu`](quriCapture_ubuntu) | Ubuntu (X11) | Rust · X11 프로토콜 직접 |
+| [`quriCapture_win`](quriCapture_win) | Windows 11 | C++20 · Win32 · WGC/DXGI · Direct2D |
+
+```
+quriCaptures/
+  Cargo.toml              Rust 워크스페이스 하나 (Cargo.lock · target도 하나)
+  scripts/check-windows.sh
+  shared/                 ── 두 OS 공용 · 13,198줄 ──
+    qc-core/              OS를 모르는 코드만 — 설정·로그·IPC·인코딩·위젯·글꼴
+    qc-ui/                창·입력·픽셀 올리기 (backend_x11 / backend_win)
+    quri-editor/          quriEditor — 두 OS에서 같은 코드
+  quriCapture_ubuntu/     ── X11 전용 · 6,907줄 ──
+    crates/qc-capture/    캡처 엔진 (MIT-SHM · XComposite · XFIXES · RandR)
+    crates/quri-capture/  quriCapture — 트레이·전역 단축키·오버레이·핀·히스토리
+    crates/quri-watchdog/
+    crates/qc-capture-test/
+    scripts/ docs/
+  quriCapture_win/        ── Windows 캡처 (C++/CMake) ──
+```
+
+폴더가 **누가 쓰나**를 나타냅니다. `shared/`가 전체 Rust 코드의 3분의 2이고,
+그중 `qc-ui/src/x11/`(1,567줄)만 우분투에서만 컴파일됩니다.
+
+두 판 모두 같은 모양으로 동작한다.
+
+- 트레이에 상주하고 전역 단축키(`Win`/`Super` + `Shift` + `S`/`F`/`A`/`D`)로 부른다
+- 화면을 먼저 얼려 두고 그 위에서 영역이나 창을 고른다 (돋보기 · 색 추출 · 창 자동 인식)
+- 캡처 본체 · 편집 창 · 워치독 **세 프로세스**로 나뉘고, 편집 창은 캡처가 죽어도 남는다
+- 주석은 전부 벡터로 보관하는 비파괴 편집 (12개 도구 · 탭 · 무제한 Undo)
+- 핀 고정 · 최근 캡처 · 설정 창 · 자동 실행
+
+## 편집 창은 한 벌로 합치는 중이다
+
+주석 편집기만은 두 판으로 두지 않기로 했다. 같은 기능을 두 번 만드는 동안
+한쪽이 계속 뒤처졌고, 우분투에서 개발하는 사이 **Windows 쪽은 컴파일조차 해
+보지 못했다** — 색 선택기·굵기·투명도·채운 사각형이 전부 그랬다.
+
+고친 것은 코드 공유 자체가 아니라 **확인할 수 있게 만든 것**이다.
+
+```bash
+./scripts/check-windows.sh
+```
+
+타입 검사만 하므로 Windows 머신도 SDK도 링커도 필요 없다. 우분투에서
+편집기를 고칠 때마다 Windows 빌드가 성립하는지 바로 알 수 있다.
+
+그 위에 `qc-ui`라는 얇은 층을 두어 창·입력·픽셀 올리기만 OS별로 갈라
+놓았다. 그릴 것을 전부 CPU에서 만들기 때문에(tiny-skia) 그래픽 API를
+추상화할 일이 없어 접점이 좁다. 공용 코드는 위 구조의 `shared/`에 모여
+있고, 폴더만 봐도 무엇이 두 OS에서 도는지 알 수 있다.
+
+| | 상태 |
+|---|---|
+| 우분투에서 Rust 편집기 | 실제로 띄워 확인 |
+| Windows 백엔드 | 타입 검사 통과. **실행은 못 해 봤다** |
+| `quriCapture_win/src/editor` (C++) | 아직 쓰이는 구현. 그대로 둔다 |
+
+캡처 본체는 합치지 않았다. WGC·DXGI·트레이·전역 단축키는 진짜로 OS마다
+다른 일이라 공유해서 얻을 것이 적다.
+
+---
+
+각 폴더의 `README.md`와 `docs/ARCHITECTURE.md`에 설계와 그 이유를 적어 두었다.
+우분투 판 문서에는 **무엇을 그대로 옮기고 무엇을 왜 바꿨는지**를 따로 정리했고,
+편집기 통합은 우분투 판 `docs/ARCHITECTURE.md` §10과 Windows 판 부록 B에 있다.

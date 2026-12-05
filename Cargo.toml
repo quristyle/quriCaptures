@@ -1,0 +1,91 @@
+# ---------------------------------------------------------------------------
+# quriCaptures — Rust 워크스페이스 하나
+#
+# 폴더가 "누가 쓰나"를 나타낸다.
+#
+#   shared/              두 OS에서 함께 쓴다 (우분투에서 Windows 타입 검사 가능)
+#   quriCapture_ubuntu/  X11에만 있는 것 — 캡처 엔진과 캡처 본체
+#   quriCapture_win/     Windows 캡처 (C++/CMake — 이 워크스페이스 밖)
+#
+# 워크스페이스를 둘로 쪼개지 않은 것은 **의존성이 어긋나지 않게** 하려는
+# 것이다. Cargo.lock 하나, target 하나를 공유하므로 shared와 우분투 쪽이
+# 서로 다른 x11rb를 들고 가는 일이 생기지 않는다.
+# ---------------------------------------------------------------------------
+[workspace]
+resolver = "2"
+members = [
+    # 두 OS 공용
+    "shared/qc-core",
+    "shared/qc-ui",
+    "shared/quri-editor",
+    # 우분투 전용
+    "quriCapture_ubuntu/crates/qc-capture",
+    "quriCapture_ubuntu/crates/quri-capture",
+    "quriCapture_ubuntu/crates/quri-watchdog",
+    "quriCapture_ubuntu/crates/qc-capture-test",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT"
+
+[workspace.dependencies]
+qc-core = { path = "shared/qc-core" }
+qc-ui = { path = "shared/qc-ui" }
+qc-capture = { path = "quriCapture_ubuntu/crates/qc-capture" }
+
+# X11을 프로토콜 수준에서 직접 다룬다. 순수 Rust라 libX11 개발 패키지가
+# 필요 없고, 덕분에 빌드에 sudo가 한 번도 들어가지 않는다.
+x11rb = { version = "0.14", features = [
+    "allow-unsafe-code",  # MIT-SHM 공유 메모리 매핑에 필요
+    "shm",
+    "xfixes",
+    "randr",
+    "composite",
+    "render",
+    "cursor",
+    "resource_manager",
+    "xtest",            # 단축키가 왜 안 먹는지 진단할 때 키를 흘려 넣는다
+] }
+tiny-skia = "0.12"          # 순수 Rust 2D 래스터라이저 (D2D 자리)
+ab_glyph  = "0.2"           # 글리프 래스터화 (DirectWrite 자리)
+image     = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
+serde     = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc      = "0.2"
+ksni      = { version = "0.3", features = ["blocking"] }  # StatusNotifierItem 트레이 (Shell_NotifyIcon 자리)
+notify-rust = "4"           # 데스크톱 알림 (트레이 풍선 자리)
+
+# Windows 전용. 편집기를 두 OS에서 같은 코드로 돌리려고 들였다 — 창·입력·
+# 클립보드·대화상자만 여기에 기댄다. 순수 Rust 바인딩이라 SDK가 필요 없다.
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Com",
+    "Win32_System_Pipes",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_IO",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_Globalization",
+    "Win32_System_SystemInformation",
+    "Win32_System_Console",
+] }
+
+# 셋 다 상주 프로그램이라 크기와 기동 시간이 그대로 체감된다.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

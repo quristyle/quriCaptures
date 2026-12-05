@@ -1,0 +1,23 @@
+[package]
+name = "qc-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "quriCapture 공용 코어 — 캡처 백엔드 · 설정 · 이미지 I/O · 렌더러 · IPC"
+
+[dependencies]
+tiny-skia.workspace = true
+ab_glyph.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# X11과 libc는 유닉스에서만. 편집기를 Windows에서도 돌리려고 가른 것이고,
+# 캡처 본체(quriCapture)는 여전히 유닉스 전용이다.
+[target.'cfg(unix)'.dependencies]
+x11rb.workspace = true
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

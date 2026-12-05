@@ -1,0 +1,20 @@
+[package]
+name = "qc-capture-test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "qc-capture-test"
+path = "src/main.rs"
+
+[dependencies]
+qc-core.workspace = true
+qc-capture.workspace = true
+qc-ui.workspace = true
+x11rb.workspace = true
+tiny-skia.workspace = true
+image.workspace = true
+serde_json.workspace = true
+libc.workspace = true

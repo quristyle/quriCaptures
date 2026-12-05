@@ -1,0 +1,233 @@
+//! 편집기가 올라앉는 **플랫폼 중립 층**.
+//!
+//! ## 왜 있나
+//!
+//! 같은 편집기를 우분투와 Windows에서 돌리려고 만들었다. 그 전에는 두 판을
+//! 따로 썼는데, 같은 기능을 두 번 구현하고 한쪽은 컴파일조차 못 해 보는
+//! 일이 반복됐다 — 색 선택기·굵기·투명도·채운 도형이 전부 그랬다.
+//!
+//! ## 접점이 왜 이렇게 좁은가
+//!
+//! 그릴 것을 전부 **CPU에서 tiny-skia로** 만들기 때문이다. Direct2D와
+//! Cairo를 추상화할 필요가 없고, 플랫폼이 할 일은 셋뿐이다.
+//!
+//! 1. 창을 만들고 치운다
+//! 2. 입력을 한 모양의 이벤트로 올려 준다
+//! 3. 픽셀 버퍼 한 장을 창에 올린다
+//!
+//! 그 밖에 OS가 쥐고 있어 피할 수 없는 것(클립보드, 파일 대화상자, 화면
+//! 픽셀 읽기)만 함께 둔다.
+//!
+//! ```text
+//!            편집기 (문서·캔버스·툴바·아이콘·색 선택기)   ← 전부 공유
+//!                              │
+//!                            qc-ui                      ← 이 크레이트
+//!                   ┌──────────┴──────────┐
+//!              X11 백엔드            Windows 백엔드
+//!        (qc-core의 X11 코드 재사용)    (Win32 + GDI)
+//! ```
+//!
+//! 캡처 본체(quriCapture)는 이 층을 쓰지 않는다. 거기는 진짜로 OS마다 다른
+//! 부분(화면 잡기, 트레이, 전역 단축키)이고 공유해서 얻을 것이 적다.
+
+pub mod event;
+
+#[cfg(unix)]
+pub mod x11;
+
+#[cfg(unix)]
+#[path = "backend_x11.rs"]
+mod backend;
+
+#[cfg(windows)]
+#[path = "backend_win.rs"]
+mod backend;
+
+pub mod dialogs;
+
+pub use event::{Event, Key, Modifiers, MouseButton, WindowId};
+
+use qc_core::image::{CpuImage, Rect};
+
+/// 창의 성격. 창 관리자에게 알리는 방식이 플랫폼마다 달라 뜻만 받는다.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindowKind {
+    /// 제목 표시줄이 있는 보통 창.
+    Normal,
+    /// 장식 없이 위에 뜨는 팝업(색 선택기 같은 것).
+    Popup,
+}
+
+pub struct WindowOptions<'a> {
+    pub kind: WindowKind,
+    pub rect: Rect,
+    pub title: &'a str,
+}
+
+impl<'a> WindowOptions<'a> {
+    pub fn new(kind: WindowKind, rect: Rect, title: &'a str) -> Self {
+        Self { kind, rect, title }
+    }
+}
+
+/// 플랫폼 연결 하나. 창과 이벤트가 전부 여기서 나온다.
+pub struct Ui {
+    inner: backend::Backend,
+}
+
+impl Ui {
+    pub fn new() -> Result<Ui, String> {
+        Ok(Ui { inner: backend::Backend::new()? })
+    }
+
+    pub fn create_window(&mut self, opts: WindowOptions<'_>) -> Result<Window, String> {
+        let id = self.inner.create_window(&opts)?;
+        Ok(Window { id })
+    }
+
+    pub fn destroy_window(&mut self, window: WindowId) {
+        self.inner.destroy_window(window);
+    }
+
+    pub fn show(&mut self, window: WindowId) {
+        self.inner.show(window, true);
+    }
+    pub fn hide(&mut self, window: WindowId) {
+        self.inner.show(window, false);
+    }
+    pub fn raise(&mut self, window: WindowId) {
+        self.inner.raise(window);
+    }
+    pub fn set_title(&mut self, window: WindowId, title: &str) {
+        self.inner.set_title(window, title);
+    }
+    pub fn move_resize(&mut self, window: WindowId, rect: Rect) {
+        self.inner.move_resize(window, rect);
+    }
+    pub fn size(&self, window: WindowId) -> (u32, u32) {
+        self.inner.size(window)
+    }
+
+    /// 그 창의 그리기 버퍼. `present`로 올린다.
+    pub fn surface(&mut self, window: WindowId) -> Option<&mut Surface> {
+        self.inner.surface(window)
+    }
+
+    /// 모달 팝업이 입력을 독차지한다. 바깥을 눌렀는지 알아야 하므로 필요하다.
+    pub fn grab_input(&mut self, window: WindowId) -> bool {
+        self.inner.grab_input(window)
+    }
+    pub fn release_input(&mut self) {
+        self.inner.release_input();
+    }
+
+    /// 쌓여 있는 이벤트를 하나 꺼낸다. 없으면 `None` — 루프를 막지 않는다.
+    pub fn poll_event(&mut self) -> Option<Event> {
+        self.inner.poll_event()
+    }
+
+    /// 이벤트나 깨우기 신호가 올 때까지 잔다. CPU를 쓰지 않는다.
+    ///
+    /// `timeout`이 `None`이면 무한정 기다린다.
+    pub fn wait(&mut self, waker: &qc_core::common::Waker, timeout: Option<std::time::Duration>) {
+        self.inner.wait(waker, timeout);
+    }
+
+    /// 이 연결이 밀린 요청을 서버에 흘려보낸다 (X11에서만 뜻이 있다).
+    pub fn flush(&mut self) {
+        self.inner.flush();
+    }
+
+    /// 창 안쪽 좌표를 화면 좌표로. 팝업을 그 아래에 띄울 때 쓴다.
+    pub fn window_to_screen(&self, window: WindowId, x: i32, y: i32) -> (i32, i32) {
+        self.inner.window_to_screen(window, x, y)
+    }
+
+    /// 화면 전체 크기. 창을 가운데 놓을 때 쓴다.
+    pub fn screen_rect(&self) -> Rect {
+        self.inner.screen_rect()
+    }
+
+    /// 지금 포인터가 있는 화면 좌표. 스포이드가 "어디를 찍었나"를 알아야 한다.
+    pub fn pointer_position(&self) -> (i32, i32) {
+        self.inner.pointer_position()
+    }
+
+    /// 화면 그 자리의 색. 색 선택기의 스포이드가 쓴다.
+    pub fn screen_pixel(&self, x: i32, y: i32) -> Option<(u8, u8, u8)> {
+        self.inner.screen_pixel(x, y)
+    }
+
+    /// 그림을 클립보드에 올린다. `file_uri`가 있으면 파일로도 붙여 넣게 한다.
+    pub fn set_clipboard_image(&mut self, image: CpuImage, file_uri: Option<String>) -> Result<(), String> {
+        self.inner.set_clipboard_image(image, file_uri)
+    }
+
+    /// 끝내기 직전에 부른다. X11에서는 클립보드를 관리자에게 넘긴다.
+    pub fn flush_clipboard_on_exit(&mut self) {
+        self.inner.flush_clipboard_on_exit();
+    }
+}
+
+/// 창 하나. 실제 손잡이는 `Ui`가 쥐고 있고 이건 번호표다.
+#[derive(Clone, Copy, Debug)]
+pub struct Window {
+    id: WindowId,
+}
+
+impl Window {
+    pub fn id(&self) -> WindowId {
+        self.id
+    }
+}
+
+/// 창에 올릴 픽셀 버퍼.
+///
+/// `pixmap`에 직접 그리고 `present`로 바뀐 자리만 올린다. 전체를 매번
+/// 올리면 마우스를 움직일 때마다 8MB가 오간다.
+pub struct Surface {
+    pub(crate) inner: backend::SurfaceImpl,
+}
+
+impl Surface {
+    /// 그릴 자리. 버퍼를 백엔드가 쥐고 있는 것은, X11에서는 공유 메모리로
+    /// 바로 올리고 Windows에서는 DIB 섹션에 그대로 그리기 위해서다 —
+    /// 중간에 한 벌 더 복사하지 않으려는 것이다.
+    pub fn pixmap(&mut self) -> &mut tiny_skia::Pixmap {
+        self.inner.pixmap_mut()
+    }
+
+    pub fn width(&self) -> u32 {
+        self.inner.size().0
+    }
+    pub fn height(&self) -> u32 {
+        self.inner.size().1
+    }
+    pub fn bounds(&self) -> Rect {
+        Rect::from_xywh(0, 0, self.width() as i32, self.height() as i32)
+    }
+
+    /// 크기가 바뀌었으면 버퍼를 새로 잡는다. 내용은 날아간다.
+    pub fn resize(&mut self, width: u32, height: u32) -> bool {
+        if width == self.width() && height == self.height() {
+            return false;
+        }
+        self.inner.resize(width.max(1), height.max(1))
+    }
+
+    pub fn present_all(&mut self) {
+        let r = self.bounds();
+        self.present(&[r]);
+    }
+
+    pub fn present(&mut self, rects: &[Rect]) {
+        let bounds = self.bounds();
+        for r in rects {
+            let r = r.intersect(&bounds);
+            if !r.is_empty() {
+                self.inner.present(r);
+            }
+        }
+        self.inner.finish();
+    }
+}

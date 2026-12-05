@@ -1,0 +1,18 @@
+[package]
+name = "qc-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "quriCapture 편집기가 올라앉는 플랫폼 중립 창·표면·입력 층"
+
+[dependencies]
+qc-core.workspace = true
+tiny-skia.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+x11rb.workspace = true
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

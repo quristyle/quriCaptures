@@ -1,0 +1,1807 @@
+//! 편집 창 — 툴바·탭·입력. Windows 판의 EditorWindow 자리.
+//!
+//! 창은 하나이고 캡처마다 **탭**이 는다. 캡처할 때마다 창을 띄우면 창마다
+//! 이미지 한 벌이 메모리에 남아 금방 수백 MB가 된다.
+//!
+//! 탭은 **8개까지**다. 꽉 차면 편집하지 않은 가장 오래된 탭부터 밀어내고,
+//! 전부 편집 중이면 버려도 되는지 묻는다.
+
+use qc_core::app::settings::Settings;
+use qc_core::image::{CpuImage, Rect};
+use qc_core::render::{theme, widgets as w, SharedFonts};
+use qc_core::{qc_debug, qc_info};
+use qc_ui::{dialogs, Event, Key, MouseButton, Ui, WindowId, WindowKind, WindowOptions};
+use tiny_skia::Rect as SkRect;
+
+use crate::canvas::{Canvas, ViewState, ZOOM_MAX, ZOOM_MIN};
+use crate::icons::{self, Icon};
+use crate::document::{Document, Point, Shape, ShapeKind};
+
+pub const MAX_TABS: usize = 8;
+
+const TABBAR_H: f32 = 30.0;
+const TOOLBAR_H: f32 = 46.0;
+const STATUS_H: f32 = 24.0;
+// Windows 판과 같은 치수 (kButtonSize / kButtonGap / kSwatchSize).
+const BTN: f32 = 30.0;
+const BTN_GAP: f32 = 3.0;
+const SWATCH: f32 = 22.0;
+const SEP: f32 = 8.0;
+const EDGE_PAD: f32 = 8.0;
+const SLIDER_TRACK_MAX: f32 = 78.0;
+const SLIDER_TRACK_MIN: f32 = 56.0;
+const SLIDER_VALUE_W: f32 = 26.0;
+const SLIDER_KNOB: f32 = 6.0;
+const THICKNESS_TRACK: f32 = 78.0;
+const ALPHA_TRACK: f32 = 58.0;
+
+/// 사용자가 고르는 도구.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Select,
+    Rectangle,
+    FilledRectangle,
+    Ellipse,
+    FilledEllipse,
+    Line,
+    Arrow,
+    Pen,
+    Highlighter,
+    Text,
+    Number,
+    Mosaic,
+    Blur,
+    Crop,
+}
+
+impl Tool {
+    fn kind(self) -> Option<ShapeKind> {
+        Some(match self {
+            Tool::Rectangle | Tool::FilledRectangle => ShapeKind::Rectangle,
+            Tool::Ellipse | Tool::FilledEllipse => ShapeKind::Ellipse,
+            Tool::Line => ShapeKind::Line,
+            Tool::Arrow => ShapeKind::Arrow,
+            Tool::Pen => ShapeKind::Pen,
+            Tool::Highlighter => ShapeKind::Highlighter,
+            Tool::Text => ShapeKind::Text,
+            Tool::Number => ShapeKind::Number,
+            Tool::Mosaic => ShapeKind::Mosaic,
+            Tool::Blur => ShapeKind::Blur,
+            _ => return None,
+        })
+    }
+    /// 속을 채워 그리는 도구인지.
+    fn filled(self) -> bool {
+        matches!(self, Tool::FilledRectangle | Tool::FilledEllipse)
+    }
+
+    /// 같은 도형의 "테두리 ⇄ 채우기" 짝. 같은 키를 다시 누르면 넘어간다.
+    fn fill_counterpart(self) -> Option<Tool> {
+        Some(match self {
+            Tool::Rectangle => Tool::FilledRectangle,
+            Tool::FilledRectangle => Tool::Rectangle,
+            Tool::Ellipse => Tool::FilledEllipse,
+            Tool::FilledEllipse => Tool::Ellipse,
+            _ => return None,
+        })
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Tool::Select => "선택/이동",
+            Tool::Rectangle => "사각형",
+            Tool::FilledRectangle => "채운 사각형",
+            Tool::Ellipse => "타원",
+            Tool::FilledEllipse => "채운 타원",
+            Tool::Line => "직선",
+            Tool::Arrow => "화살표",
+            Tool::Pen => "펜",
+            Tool::Highlighter => "형광펜",
+            Tool::Text => "텍스트",
+            Tool::Number => "번호 스티커",
+            Tool::Mosaic => "모자이크",
+            Tool::Blur => "블러",
+            Tool::Crop => "자르기",
+        }
+    }
+    fn accel(self) -> &'static str {
+        match self {
+            Tool::Select => "V", Tool::Rectangle => "R", Tool::Ellipse => "E",
+            Tool::FilledRectangle => "R 두 번", Tool::FilledEllipse => "E 두 번",
+            Tool::Line => "L", Tool::Arrow => "A", Tool::Pen => "P",
+            Tool::Highlighter => "H", Tool::Text => "T", Tool::Number => "N",
+            Tool::Mosaic => "M", Tool::Blur => "B", Tool::Crop => "C",
+        }
+    }
+    fn icon(self) -> Icon {
+        match self {
+            Tool::Select => Icon::Select,
+            Tool::Rectangle => Icon::Rectangle,
+            Tool::FilledRectangle => Icon::FilledRectangle,
+            Tool::Ellipse => Icon::Ellipse,
+            Tool::FilledEllipse => Icon::FilledEllipse,
+            Tool::Line => Icon::Line,
+            Tool::Arrow => Icon::Arrow,
+            Tool::Pen => Icon::Pen,
+            Tool::Highlighter => Icon::Highlighter,
+            Tool::Text => Icon::Text,
+            Tool::Number => Icon::Number,
+            Tool::Mosaic => Icon::Mosaic,
+            Tool::Blur => Icon::Blur,
+            Tool::Crop => Icon::Crop,
+        }
+    }
+}
+
+const TOOLS: [Tool; 14] = [
+    Tool::Select,
+    // 테두리와 채우기를 나란히 둔다. 떨어뜨려 놓으면 둘이 같은 도형의
+    // 두 모습이라는 것이 안 보인다.
+    Tool::Rectangle, Tool::FilledRectangle,
+    Tool::Ellipse, Tool::FilledEllipse,
+    Tool::Line, Tool::Arrow,
+    Tool::Pen, Tool::Highlighter, Tool::Text, Tool::Number, Tool::Mosaic,
+    Tool::Blur, Tool::Crop,
+];
+
+/// 툴바에 놓이는 것. 도구 외에 바로 실행되는 동작도 섞여 있다.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Item {
+    Tool(Tool),
+    NumberValue,
+    Smoothing,
+    RotateLeft,
+    RotateRight,
+    Undo,
+    Redo,
+    Copy,
+    Save,
+    SaveAs,
+    Close,
+    Swatch(usize),
+    /// 팔레트를 열어 지금 색을 바꾼다.
+    PaletteOpen,
+    /// 굵기 미리보기 점 — 누르면 자주 쓰는 값으로 돈다.
+    ThicknessDot,
+    ThicknessSlider,
+    AlphaSlider,
+    Tab(usize),
+    TabClose(usize),
+}
+
+struct Hot {
+    item: Item,
+    rect: SkRect,
+    tip: String,
+    enabled: bool,
+}
+
+/// 탭 하나 = 캡처 한 장.
+///
+/// 문서뿐 아니라 "그 탭을 떠날 때 보고 있던 상태"까지 같이 들고 있다. 탭을
+/// 오갈 때마다 줌과 스크롤, 고른 주석이 초기화되면 작업하던 자리를 매번 다시
+/// 찾아야 한다.
+struct Tab {
+    doc: Document,
+    canvas: Canvas,
+    view: ViewState,
+    title: String,
+}
+
+/// 편집 창이 호스트에 요청하는 것.
+pub enum Request {
+    Copy(CpuImage),
+    Save(CpuImage),
+    SaveAs(CpuImage),
+    /// 편집 창에서 바꾼 값 중 다음에도 쓰여야 하는 것 (굵기 · 팔레트 ·
+    /// 최근 색 · 다듬기). 설정 파일은 캡처 쪽만 쓰므로 거기로 돌려보낸다.
+    PrefsChanged(qc_core::app::settings::EditorPrefs),
+    /// 열린 탭이 하나도 남지 않았다. 호스트는 여기서 프로세스를 접는다.
+    Idle,
+    None,
+}
+
+pub struct EditorWindow {
+    window: WindowId,
+    /// 창 크기를 들고 있는다. 그릴 때마다 플랫폼에 묻지 않으려는 것이다.
+    size: (u32, u32),
+    fonts: SharedFonts,
+
+    tabs: Vec<Tab>,
+    active: usize,
+
+    tool: Tool,
+    /// 견본 여덟 칸. 칸마다 오른쪽 클릭으로 바꿀 수 있다.
+    palette: Vec<tiny_skia::Color>,
+    /// 지금 고른 색. 견본 칸 중 하나일 수도, 선택기에서 직접 고른 색일
+    /// 수도 있으므로 번호가 아니라 색 자체를 들고 있는다.
+    color: tiny_skia::Color,
+    /// 최근 선택기에서 고른 색들.
+    recent_colors: Vec<tiny_skia::Color>,
+    /// 선 굵기(px). 1~48을 연속으로 쓴다.
+    thickness: f32,
+    next_number: i32,
+    smoothing: f32,
+    /// 바뀐 값 중 캡처 쪽에 돌려보낼 것이 쌓여 있는지.
+    prefs_dirty: bool,
+
+    hots: Vec<Hot>,
+    hover: Option<Item>,
+    pressed: Option<Item>,
+    hover_at: (f32, f32),
+
+    /// 만드는 중인 도형.
+    drafting: Option<Shape>,
+    /// 고른 도형을 끌고 있다 — (도형 번호, 마지막 커서 위치).
+    moving: Option<(usize, Point)>,
+    /// 핸들을 끌고 있다 — (도형 번호, 핸들 번호).
+    resizing: Option<(usize, usize)>,
+    /// 자르기 영역을 끌고 있다.
+    cropping: Option<(Point, Point)>,
+    /// 가운데 버튼으로 화면을 끌고 있다.
+    panning: Option<(f32, f32)>,
+    /// 글자를 입력 중인 도형.
+    editing_text: Option<usize>,
+
+    status: String,
+    pub closed: bool,
+}
+
+impl EditorWindow {
+    pub fn new(ui: &mut Ui, fonts: SharedFonts, settings: &Settings) -> Result<EditorWindow, String> {
+        let screen = ui.screen_rect();
+        let width = (screen.width() as f32 * 0.72) as i32;
+        let height = (screen.height() as f32 * 0.78) as i32;
+        let rect = Rect::from_xywh(
+            screen.left + (screen.width() - width) / 2,
+            screen.top + (screen.height() - height) / 2,
+            width,
+            height,
+        );
+        let window = ui
+            .create_window(WindowOptions::new(WindowKind::Normal, rect, "quriEditor"))?
+            .id();
+        ui.show(window);
+
+        Ok(EditorWindow {
+            window,
+            size: (width as u32, height as u32),
+            fonts,
+            tabs: Vec::new(),
+            active: 0,
+            tool: Tool::Select,
+            palette: settings.palette_colors(),
+            color: settings
+                .palette_colors()
+                .first()
+                .copied()
+                .unwrap_or(theme::swatches()[0]),
+            recent_colors: settings.recent_colors_parsed(),
+            thickness: settings.stroke_thickness,
+            next_number: 1,
+            smoothing: (settings.stroke_smoothing as f32 / 100.0).clamp(0.0, 1.0),
+            prefs_dirty: false,
+            hots: Vec::new(),
+            hover: None,
+            pressed: None,
+            hover_at: (0.0, 0.0),
+            drafting: None,
+            moving: None,
+            resizing: None,
+            cropping: None,
+            panning: None,
+            editing_text: None,
+            status: String::new(),
+            closed: false,
+        })
+    }
+
+
+    /// 캡처 한 장을 새 탭으로 연다.
+    pub fn open_image(&mut self, ui: &mut Ui, image: CpuImage, title: &str) -> Result<(), String> {
+        if self.tabs.len() >= MAX_TABS {
+            // 편집하지 않은 가장 오래된 탭부터 밀어낸다.
+            match self.tabs.iter().position(|t| !t.doc.dirty()) {
+                Some(i) => {
+                    qc_debug!("탭이 꽉 차 편집하지 않은 탭 하나를 닫습니다");
+                    self.tabs.remove(i);
+                    if self.active > i { self.active -= 1; }
+                }
+                None => {
+                    // 전부 편집 중이다. 버려도 되는지 묻는다.
+                    let ok = dialogs::confirm(
+                        "quriEditor",
+                        &format!("탭이 {MAX_TABS}개로 꽉 찼고 모두 편집 중입니다.\n가장 오래된 탭을 버리고 새 캡처를 열까요?"),
+                    );
+                    if !ok {
+                        return Err("탭이 꽉 찼습니다".into());
+                    }
+                    self.tabs.remove(0);
+                    self.active = self.active.saturating_sub(1);
+                }
+            }
+        }
+
+        let doc = Document::new(image);
+        let canvas = Canvas::new(&doc).ok_or("그림을 올리지 못했습니다")?;
+        let mut view = ViewState::default();
+        let (cw, ch) = self.canvas_size();
+        canvas.fit(&doc, &mut view, cw, ch, false);
+
+        self.tabs.push(Tab { doc, canvas, view, title: title.to_string() });
+        self.active = self.tabs.len() - 1;
+        self.next_number = self.tabs[self.active].doc.next_number();
+        self.status = format!("{title} — 열었습니다");
+
+        ui.show(self.window);
+        ui.raise(self.window);
+        self.redraw(ui);
+        Ok(())
+    }
+
+    pub fn window(&self) -> WindowId {
+        self.window
+    }
+
+    fn canvas_area(&self) -> Rect {
+        let top = self.top_offset();
+        Rect::new(
+            0,
+            top as i32,
+            self.size.0 as i32,
+            (self.size.1 as f32 - STATUS_H) as i32,
+        )
+    }
+
+    fn top_offset(&self) -> f32 {
+        if self.tabs.len() > 1 { TABBAR_H + TOOLBAR_H } else { TOOLBAR_H }
+    }
+
+    fn canvas_size(&self) -> (f32, f32) {
+        let a = self.canvas_area();
+        (a.width().max(1) as f32, a.height().max(1) as f32)
+    }
+
+    fn tab(&self) -> Option<&Tab> { self.tabs.get(self.active) }
+
+    /// 지금 고른 것이 자유선이면 그 번호. 다듬기 슬라이더가 살아 있는지
+    /// 판단하는 데 쓴다.
+    fn selected_stroke(&self) -> Option<usize> {
+        let t = self.tab()?;
+        let i = t.view.selected?;
+        t.doc.shapes().get(i).filter(|s| s.kind.is_stroke()).map(|_| i)
+    }
+
+    // -----------------------------------------------------------------------
+    // 이벤트
+    // -----------------------------------------------------------------------
+
+    /// 중립 이벤트 하나를 처리한다.
+    ///
+    /// 마우스 이동을 모으는 일은 호스트가 한다(`host.rs`) — 이벤트를 꺼내는
+    /// 쪽이 큐를 쥐고 있으므로 거기서 하는 편이 자연스럽고, 창마다 따로
+    /// 모을 필요도 없다.
+    pub fn handle_event(&mut self, ui: &mut Ui, event: &Event) -> Request {
+        if event.window() != self.window {
+            return Request::None;
+        }
+        match *event {
+            Event::Expose { .. } => self.redraw(ui),
+
+            Event::Resized { width, height, .. } => {
+                if (width, height) != self.size {
+                    self.size = (width, height);
+                    if let Some(s) = ui.surface(self.window) {
+                        s.resize(width, height);
+                    }
+                    let (cw, ch) = self.canvas_size();
+                    if let Some(t) = self.tabs.get_mut(self.active) {
+                        // 줌은 그대로 두고 자리만 가운데로. 창을 키웠다고
+                        // 보던 배율이 바뀌면 작업하던 자리를 다시 찾아야 한다.
+                        t.canvas.center(&t.doc, &mut t.view, cw, ch);
+                    }
+                    self.redraw(ui);
+                }
+            }
+
+            Event::CloseRequested { .. } => return self.close_tab(ui, self.active),
+
+            Event::KeyDown { key, mods, text, .. } => return self.on_key(ui, key, mods, text),
+
+            Event::MouseMove { x, y, .. } => self.on_motion(ui, x, y),
+
+            Event::MouseDown { x, y, button, mods, .. } => {
+                return self.on_button_press(ui, button, x, y, mods)
+            }
+
+            Event::MouseUp { x, y, button, .. } => return self.on_button_release(ui, button, x, y),
+
+            Event::Wheel { x, y, delta, mods, .. } => return self.on_wheel(ui, x, y, delta, mods),
+
+            _ => {}
+        }
+        Request::None
+    }
+
+    fn on_motion(&mut self, ui: &mut Ui, x: f32, y: f32) {
+        self.hover_at = (x, y);
+        let area = self.canvas_area();
+        let in_canvas = y >= area.top as f32 && y < area.bottom as f32;
+
+        if let Some((px, py)) = self.panning {
+            if let Some(t) = self.tabs.get_mut(self.active) {
+                t.view.pan_x += x - px;
+                t.view.pan_y += y - py;
+            }
+            self.panning = Some((x, y));
+            self.redraw(ui);
+            return;
+        }
+
+        if in_canvas {
+            let p = self.canvas_point(x, y);
+            if let Some(d) = &mut self.drafting {
+                d.set_drag_end(p);
+                self.redraw(ui);
+                return;
+            }
+            if let Some((i, last)) = self.moving {
+                let (dx, dy) = (p.x - last.x, p.y - last.y);
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    if let Some(mut s) = t.doc.shapes().get(i).cloned() {
+                        s.translate(dx, dy);
+                        t.doc.update_interactive(i, s);
+                    }
+                }
+                self.moving = Some((i, p));
+                self.redraw(ui);
+                return;
+            }
+            if let Some((i, h)) = self.resizing {
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    if let Some(mut s) = t.doc.shapes().get(i).cloned() {
+                        s.drag_handle(h, p);
+                        t.doc.update_interactive(i, s);
+                    }
+                }
+                self.redraw(ui);
+                return;
+            }
+            if let Some((a, _)) = self.cropping {
+                self.cropping = Some((a, p));
+                self.redraw(ui);
+                return;
+            }
+        }
+
+        // 슬라이더를 누른 채 움직이는 중
+        if self.pressed == Some(Item::Smoothing) {
+            self.drag_smoothing(x);
+            self.redraw(ui);
+            return;
+        }
+        if self.pressed == Some(Item::ThicknessSlider) {
+            self.drag_thickness(x);
+            self.redraw(ui);
+            return;
+        }
+        if self.pressed == Some(Item::AlphaSlider) {
+            self.drag_alpha(x);
+            self.redraw(ui);
+            return;
+        }
+
+        let h = self.hit(x, y);
+        if h != self.hover {
+            self.hover = h;
+            self.redraw(ui);
+        } else if self.hover.is_some() {
+            // 툴팁 자리가 커서를 따라간다.
+            self.redraw(ui);
+        }
+    }
+
+    fn on_wheel(&mut self, ui: &mut Ui, x: f32, y: f32, delta: i32, mods: qc_ui::Modifiers) -> Request {
+        let area = self.canvas_area();
+        let in_canvas = y >= area.top as f32 && y < area.bottom as f32;
+        if !in_canvas {
+            // 툴바 위에서 휠을 돌리면 굵기가 바뀐다. 슬라이더를 정확히
+            // 집지 않아도 되는 빠른 길이다.
+            self.set_thickness(self.thickness + delta as f32);
+            self.redraw(ui);
+            return self.prefs_request();
+        }
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            if mods.ctrl {
+                // 휠 자체가 줌이라 Ctrl은 세로 이동으로 둔다.
+                t.view.pan_y += delta as f32 * 60.0;
+            } else {
+                let factor = if delta > 0 { 1.12 } else { 1.0 / 1.12 };
+                t.canvas.zoom_at(&mut t.view, factor, x, y - area.top as f32);
+            }
+        }
+        self.update_zoom_status();
+        self.redraw(ui);
+        Request::None
+    }
+
+    fn on_button_press(
+        &mut self,
+        ui: &mut Ui,
+        button: MouseButton,
+        x: f32,
+        y: f32,
+        mods: qc_ui::Modifiers,
+    ) -> Request {
+        let _ = mods;
+        let area = self.canvas_area();
+        let in_canvas = y >= area.top as f32 && y < area.bottom as f32;
+
+        match button {
+            MouseButton::Middle => {
+                self.panning = Some((x, y));
+                return Request::None;
+            }
+            // 툴바의 색 견본은 오른쪽 클릭으로 그 칸의 색을 바꾼다.
+            MouseButton::Right if !in_canvas => {
+                match self.hit(x, y) {
+                    Some(Item::Swatch(i)) => {
+                        let at = self.popup_anchor(ui, Item::Swatch(i));
+                        self.open_color_picker(ui, Some(i), at);
+                        let r = self.prefs_request();
+                        self.redraw(ui);
+                        return r;
+                    }
+                    Some(Item::PaletteOpen) => {
+                        let at = self.popup_anchor(ui, Item::PaletteOpen);
+                        self.open_color_picker(ui, None, at);
+                        let r = self.prefs_request();
+                        self.redraw(ui);
+                        return r;
+                    }
+                    _ => return Request::None,
+                }
+            }
+            MouseButton::Right if in_canvas => {
+                // 오른쪽 버튼 — 고른 것 해제, 만들던 것 취소.
+                self.cancel_drafting();
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.view.selected = None;
+                }
+                self.redraw(ui);
+                return Request::None;
+            }
+            MouseButton::Left => {}
+            _ => return Request::None,
+        }
+
+        // 툴바·탭 영역
+        if !in_canvas {
+            self.pressed = self.hit(x, y);
+            if self.pressed == Some(Item::Smoothing) {
+                self.drag_smoothing(x);
+            }
+            if self.pressed == Some(Item::ThicknessSlider) {
+                self.drag_thickness(x);
+            }
+            if self.pressed == Some(Item::AlphaSlider) {
+                self.drag_alpha(x);
+            }
+            self.redraw(ui);
+            return Request::None;
+        }
+
+        // 캔버스
+        self.commit_text();
+        let p = self.canvas_point(x, y);
+        let origin = (0.0, area.top as f32);
+
+        match self.tool {
+            Tool::Crop => {
+                self.cropping = Some((p, p));
+            }
+            Tool::Select => {
+                let Some(t) = self.tabs.get_mut(self.active) else { return Request::None };
+                // 이미 고른 것의 핸들을 먼저 본다. 핸들이 도형 위에 겹쳐
+                // 있으므로 순서를 바꾸면 핸들을 영영 못 잡는다.
+                if let Some(sel) = t.view.selected {
+                    if let Some(shape) = t.doc.shapes().get(sel) {
+                        if let Some(h) = t.canvas.handle_at(shape, &t.view, x, y, origin) {
+                            t.doc.begin_interactive();
+                            self.resizing = Some((sel, h));
+                            return Request::None;
+                        }
+                    }
+                }
+                let tol = 6.0 / t.view.zoom;
+                match t.doc.hit_test(p, tol) {
+                    Some(i) => {
+                        t.view.selected = Some(i);
+                        t.doc.begin_interactive();
+                        self.moving = Some((i, p));
+                    }
+                    None => t.view.selected = None,
+                }
+                self.redraw(ui);
+            }
+            Tool::Text => {
+                let shape = self.new_shape(ShapeKind::Text, p);
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.doc.add_shape(shape);
+                    let i = t.doc.shapes().len() - 1;
+                    t.view.selected = Some(i);
+                    self.editing_text = Some(i);
+                }
+                self.status = "글자를 입력하세요 (Enter 확정 · Esc 취소)".into();
+                self.redraw(ui);
+            }
+            Tool::Number => {
+                let mut shape = self.new_shape(ShapeKind::Number, p);
+                shape.number = self.next_number;
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.doc.add_shape(shape);
+                }
+                self.next_number += 1;
+                self.redraw(ui);
+            }
+            tool => {
+                if let Some(kind) = tool.kind() {
+                    let mut shape = self.new_shape(kind, p);
+                    if kind.is_stroke() {
+                        shape.points.push(p);
+                    }
+                    self.drafting = Some(shape);
+                }
+            }
+        }
+        Request::None
+    }
+
+    fn on_button_release(&mut self, ui: &mut Ui, button: MouseButton, x: f32, y: f32) -> Request {
+        if button == MouseButton::Middle {
+            self.panning = None;
+            return Request::None;
+        }
+        if button != MouseButton::Left {
+            return Request::None;
+        }
+
+        // 툴바 클릭 확정
+        if let Some(pressed) = self.pressed.take() {
+            let up = self.hit(x, y);
+            if up == Some(pressed) || pressed == Item::Smoothing {
+                let r = self.activate(ui, pressed);
+                self.redraw(ui);
+                return r;
+            }
+            self.redraw(ui);
+        }
+
+        // 캔버스에서 끌던 것 확정
+        if let Some(mut shape) = self.drafting.take() {
+            let keep = match shape.kind {
+                k if k.is_stroke() => shape.points.len() >= 2,
+                _ => (shape.p1.x - shape.p0.x).abs() >= 3.0 || (shape.p1.y - shape.p0.y).abs() >= 3.0,
+            };
+            if keep {
+                if shape.kind.is_stroke() {
+                    shape.smoothing = self.smoothing;
+                }
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.doc.add_shape(shape);
+                    t.view.selected = Some(t.doc.shapes().len() - 1);
+                }
+            }
+            self.redraw(ui);
+        }
+
+        if self.moving.take().is_some() || self.resizing.take().is_some() {
+            if let Some(t) = self.tabs.get_mut(self.active) {
+                t.doc.end_interactive();
+            }
+            self.redraw(ui);
+        }
+
+        if let Some((a, b)) = self.cropping.take() {
+            let r = Rect::from_points(a.x as i32, a.y as i32, b.x as i32, b.y as i32);
+            if r.width() >= 4 && r.height() >= 4 {
+                let (cw, ch) = self.canvas_size();
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    let bounds = Rect::from_xywh(0, 0, t.canvas.image_size().0 as i32, t.canvas.image_size().1 as i32);
+                    t.doc.set_crop(r.intersect(&bounds));
+                    t.canvas.fit(&t.doc, &mut t.view, cw, ch, false);
+                }
+                self.tool = Tool::Select;
+                self.status = "잘랐습니다 (Ctrl+Z로 되돌립니다)".into();
+            }
+            self.redraw(ui);
+        }
+        Request::None
+    }
+
+    fn canvas_point(&self, x: f32, y: f32) -> Point {
+        let area = self.canvas_area();
+        match self.tab() {
+            Some(t) => t.canvas.view_to_image(&t.view, x, y - area.top as f32),
+            None => Point::new(0.0, 0.0),
+        }
+    }
+
+    fn new_shape(&self, kind: ShapeKind, at: Point) -> Shape {
+        let (r, g, b) = qc_core::render::color::to_rgb8(self.color);
+        let a = qc_core::render::color::alpha8(self.color);
+        Shape {
+            kind,
+            p0: at,
+            p1: at,
+            color: [r, g, b, a],
+            filled: self.tool.filled(),
+            thickness: self.thickness,
+            // 글자와 모자이크 블록도 굵기를 따라간다. 굵게 그리는 사람은
+            // 글자도 크게 쓰고 블록도 굵게 쓰려는 것이 보통이다.
+            font_size: 14.0 + self.thickness * 1.6,
+            smoothing: self.smoothing,
+            block: (6.0 + self.thickness * 1.2).round() as u32,
+            ..Default::default()
+        }
+    }
+
+    fn cancel_drafting(&mut self) {
+        self.drafting = None;
+        self.cropping = None;
+        if self.moving.take().is_some() || self.resizing.take().is_some() {
+            if let Some(t) = self.tabs.get_mut(self.active) {
+                t.doc.end_interactive();
+                t.doc.undo();
+            }
+        }
+    }
+
+    fn drag_smoothing(&mut self, x: f32) {
+        let Some(h) = self.hots.iter().find(|h| h.item == Item::Smoothing) else { return };
+        let t = ((x - h.rect.left() - 7.0) / (h.rect.width() - 14.0)).clamp(0.0, 1.0);
+        self.smoothing = t;
+        // 자유선을 고른 채로 슬라이더를 끌면 **그 선에만** 적용한다.
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            if let Some(i) = tab.view.selected {
+                if let Some(mut s) = tab.doc.shapes().get(i).cloned() {
+                    if s.kind.is_stroke() {
+                        tab.doc.begin_interactive();
+                        s.smoothing = t;
+                        tab.doc.update_interactive(i, s);
+                    }
+                }
+            }
+        }
+        self.status = format!("자유선 다듬기 {}", (t * 100.0).round() as i32);
+    }
+
+    fn update_zoom_status(&mut self) {
+        if let Some(t) = self.tab() {
+            self.status = format!("{}%", (t.view.zoom * 100.0).round() as i32);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 키보드
+// ---------------------------------------------------------------------------
+
+impl EditorWindow {
+    fn on_key(
+        &mut self,
+        ui: &mut Ui,
+        key: Key,
+        mods: qc_ui::Modifiers,
+        text: Option<char>,
+    ) -> Request {
+        let ctrl = mods.ctrl;
+        let shift = mods.shift;
+        // 글쇠를 하나로 묶어 본다. 대소문자는 Shift로 갈리니 소문자로 맞춘다.
+        let ch = match key {
+            Key::Char(c) => Some(c.to_ascii_lowercase()),
+            _ => None,
+        };
+
+        // 글자 입력 중에는 거의 모든 키를 가로챈다.
+        if let Some(i) = self.editing_text {
+            match key {
+                Key::Escape => {
+                    // 비어 있으면 통째로 버린다. 빈 텍스트가 남으면 나중에
+                    // 왜 거기에 보이지 않는 도형이 있는지 알 수 없다.
+                    if let Some(t) = self.tabs.get_mut(self.active) {
+                        if t.doc.shapes().get(i).map(|s| s.text.is_empty()).unwrap_or(false) {
+                            t.doc.remove_shape(i);
+                            t.view.selected = None;
+                        }
+                    }
+                    self.editing_text = None;
+                    self.status = "입력을 취소했습니다".into();
+                }
+                Key::Enter => self.commit_text(),
+                Key::Backspace => {
+                    if let Some(t) = self.tabs.get_mut(self.active) {
+                        if let Some(mut s) = t.doc.shapes().get(i).cloned() {
+                            s.text.pop();
+                            t.doc.update_interactive(i, s);
+                        }
+                    }
+                }
+                _ if !ctrl => {
+                    if let Some(c) = text {
+                        if !c.is_control() {
+                            if let Some(t) = self.tabs.get_mut(self.active) {
+                                if let Some(mut s) = t.doc.shapes().get(i).cloned() {
+                                    s.text.push(c);
+                                    t.doc.update_interactive(i, s);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            self.redraw(ui);
+            return Request::None;
+        }
+
+        if ctrl {
+            let r = match (key, ch) {
+                (_, Some('z')) => { self.undo(); Request::None }
+                (_, Some('y')) => { self.redo(); Request::None }
+                (_, Some('c')) => self.request_copy(),
+                (_, Some('s')) if shift => self.request_save_as(),
+                (_, Some('s')) => self.request_save(),
+                (_, Some('w')) => self.close_tab(ui, self.active),
+                (_, Some('0')) => { self.zoom_reset(); Request::None }
+                (_, Some('-')) => { self.zoom_step(1.0 / 1.2); Request::None }
+                (_, Some('+')) | (_, Some('=')) => { self.zoom_step(1.2); Request::None }
+                (Key::Tab, _) => {
+                    self.cycle_tab(if shift { -1 } else { 1 });
+                    Request::None
+                }
+                _ => Request::None,
+            };
+            self.redraw(ui);
+            return r;
+        }
+
+        match key {
+            Key::Escape => {
+                // 고른 것이 있으면 해제, 없으면 탭을 닫는다.
+                let had = self.tab().and_then(|t| t.view.selected).is_some() || self.drafting.is_some();
+                self.cancel_drafting();
+                if had {
+                    if let Some(t) = self.tabs.get_mut(self.active) {
+                        t.view.selected = None;
+                    }
+                } else {
+                    return self.close_tab(ui, self.active);
+                }
+            }
+            Key::Delete | Key::Backspace => {
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    if let Some(i) = t.view.selected.take() {
+                        t.doc.remove_shape(i);
+                        self.status = "주석을 지웠습니다".into();
+                    }
+                }
+            }
+            _ => match ch {
+                // 도구
+                Some('v') => self.set_tool(Tool::Select),
+                // 같은 키를 다시 누르면 테두리 ⇄ 채우기로 넘어간다. 키를 더
+                // 쓰지 않고도 네 가지에 다 닿는다.
+                Some('r') => self.toggle_tool(Tool::Rectangle),
+                Some('e') => self.toggle_tool(Tool::Ellipse),
+                Some('l') => self.set_tool(Tool::Line),
+                Some('a') => self.set_tool(Tool::Arrow),
+                Some('p') => self.set_tool(Tool::Pen),
+                Some('h') => self.set_tool(Tool::Highlighter),
+                Some('t') => self.set_tool(Tool::Text),
+                Some('n') => self.set_tool(Tool::Number),
+                Some('m') => self.set_tool(Tool::Mosaic),
+                Some('b') => self.set_tool(Tool::Blur),
+                Some('c') => self.set_tool(Tool::Crop),
+                // 색 — 숫자 키로 견본 칸을 고른다.
+                Some(d @ '1'..='8') => {
+                    let i = (d as u8 - b'1') as usize;
+                    if let Some(c) = self.palette.get(i).copied() {
+                        let keep = qc_core::render::color::alpha8(self.color);
+                        self.set_color(qc_core::render::color::with_alpha8(c, keep), false);
+                    }
+                }
+                // 굵기 — 한 칸씩(Shift와 함께면 다섯씩) 연속으로 바꾼다.
+                // 전에는 미리 정해 둔 다섯 값 사이만 오갔다.
+                Some('[') => {
+                    let step = if shift { 5.0 } else { 1.0 };
+                    self.set_thickness(self.thickness - step);
+                }
+                Some(']') => {
+                    let step = if shift { 5.0 } else { 1.0 };
+                    self.set_thickness(self.thickness + step);
+                }
+                _ => {}
+            },
+        }
+        self.redraw(ui);
+        Request::None
+    }
+
+
+    /// 그 도구를 고르되, 이미 그 도구(또는 짝)를 쥐고 있으면 짝으로 넘긴다.
+    fn toggle_tool(&mut self, tool: Tool) {
+        let next = match tool.fill_counterpart() {
+            Some(other) if self.tool == tool => other,
+            Some(_) if self.tool == tool.fill_counterpart().unwrap() => tool,
+            _ => tool,
+        };
+        self.set_tool(next);
+    }
+
+    fn set_tool(&mut self, tool: Tool) {
+        self.tool = tool;
+        self.status = format!("{} ({})", tool.label(), tool.accel());
+    }
+
+    /// 색·굵기를 바꿨을 때 고른 도형에도 반영한다. 안 하면 "색을 바꿨는데
+    /// 아무 일도 안 일어난다"가 된다.
+    fn apply_style_to_selection(&mut self) {
+        let (r, g, b) = qc_core::render::color::to_rgb8(self.color);
+        let a = qc_core::render::color::alpha8(self.color);
+        let thickness = self.thickness;
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            if let Some(i) = t.view.selected {
+                if let Some(mut s) = t.doc.shapes().get(i).cloned() {
+                    s.color = [r, g, b, a];
+                    s.thickness = thickness;
+                    s.font_size = 14.0 + thickness * 1.6;
+                    s.block = (6.0 + thickness * 1.2).round() as u32;
+                    t.doc.replace_shape(i, s);
+                }
+            }
+        }
+    }
+
+    /// 굵기를 바꾼다. 범위를 벗어나지 않게 자르고 고른 도형에도 반영한다.
+    fn set_thickness(&mut self, value: f32) {
+        use qc_core::app::settings::{MAX_THICKNESS, MIN_THICKNESS};
+        let v = value.clamp(MIN_THICKNESS, MAX_THICKNESS);
+        if (v - self.thickness).abs() < 0.01 {
+            return;
+        }
+        self.thickness = v;
+        self.prefs_dirty = true;
+        self.status = format!("굵기 {:.0}px", v);
+        self.apply_style_to_selection();
+    }
+
+    /// 색을 바꾼다. 선택기에서 고른 색은 최근 목록 앞에 둔다.
+    fn set_color(&mut self, c: tiny_skia::Color, remember: bool) {
+        use qc_core::app::settings::RECENT_COLORS;
+        use qc_core::render::color;
+        self.color = c;
+        if remember {
+            self.recent_colors.retain(|o| !color::same(*o, c));
+            self.recent_colors.insert(0, c);
+            self.recent_colors.truncate(RECENT_COLORS);
+            self.prefs_dirty = true;
+        }
+        self.status = format!("색 {}", color::to_hex(c));
+        self.apply_style_to_selection();
+    }
+
+    /// 색 선택기를 띄운다. `slot`이 있으면 그 견본 칸을 고쳐 쓴다.
+    fn open_color_picker(&mut self, ui: &mut Ui, slot: Option<usize>, at: (i32, i32)) {
+        let initial = match slot {
+            Some(i) => self.palette.get(i).copied().unwrap_or(self.color),
+            None => self.color,
+        };
+        let picked = crate::colorpicker::run(ui, &self.fonts, initial, &self.recent_colors, at);
+        let Some(c) = picked else { return };
+
+        if let Some(i) = slot {
+            if let Some(p) = self.palette.get_mut(i) {
+                *p = c;
+            }
+            self.prefs_dirty = true;
+        }
+        self.set_color(c, true);
+        // 선택기가 포인터·키보드를 잡았다 놓았다. 포커스를 되찾는다.
+        ui.raise(self.window);
+    }
+
+    /// 바뀐 값을 캡처 쪽에 돌려보낼 꾸러미로 묶는다. 바뀐 것이 없으면 `None`.
+    fn take_prefs(&mut self) -> Option<qc_core::app::settings::EditorPrefs> {
+        if !self.prefs_dirty {
+            return None;
+        }
+        self.prefs_dirty = false;
+        use qc_core::render::color;
+        Some(qc_core::app::settings::EditorPrefs {
+            stroke_smoothing: Some((self.smoothing * 100.0).round() as i32),
+            stroke_thickness: Some(self.thickness),
+            palette: Some(self.palette.iter().map(|c| color::to_hex(*c)).collect()),
+            recent_colors: Some(self.recent_colors.iter().map(|c| color::to_hex(*c)).collect()),
+        })
+    }
+
+    fn commit_text(&mut self) {
+        let Some(i) = self.editing_text.take() else { return };
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            if t.doc.shapes().get(i).map(|s| s.text.is_empty()).unwrap_or(false) {
+                t.doc.remove_shape(i);
+                t.view.selected = None;
+            }
+        }
+        self.status.clear();
+    }
+
+    fn undo(&mut self) {
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            if t.doc.undo() {
+                t.view.selected = None;
+                t.canvas.sync(&t.doc);
+                self.status = "되돌렸습니다".into();
+                return;
+            }
+        }
+        self.status = "되돌릴 것이 없습니다".into();
+    }
+
+    fn redo(&mut self) {
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            if t.doc.redo() {
+                t.view.selected = None;
+                t.canvas.sync(&t.doc);
+                self.status = "다시 했습니다".into();
+                return;
+            }
+        }
+        self.status = "다시 할 것이 없습니다".into();
+    }
+
+    fn zoom_reset(&mut self) {
+        let (cw, ch) = self.canvas_size();
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            t.view.zoom = 1.0;
+            t.canvas.center(&t.doc, &mut t.view, cw, ch);
+        }
+        self.update_zoom_status();
+    }
+
+    fn zoom_step(&mut self, factor: f32) {
+        let (cw, ch) = self.canvas_size();
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            t.canvas.zoom_at(&mut t.view, factor, cw / 2.0, ch / 2.0);
+            t.view.zoom = t.view.zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        }
+        self.update_zoom_status();
+    }
+
+    fn cycle_tab(&mut self, delta: i32) {
+        if self.tabs.len() < 2 {
+            return;
+        }
+        let n = self.tabs.len() as i32;
+        self.active = ((self.active as i32 + delta).rem_euclid(n)) as usize;
+        self.next_number = self.tabs[self.active].doc.next_number();
+    }
+
+    fn rotate(&mut self, delta: i32) {
+        let (cw, ch) = self.canvas_size();
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            rotate_document(&mut t.doc, delta);
+            t.canvas.sync(&t.doc);
+            t.view.selected = None;
+            t.canvas.fit(&t.doc, &mut t.view, cw, ch, false);
+        }
+        self.status = format!("{}° 돌렸습니다", if delta > 0 { "시계 90" } else { "반시계 90" });
+    }
+
+    // --- 호스트에 넘기는 요청 ---
+
+    fn export_active(&self) -> Option<CpuImage> {
+        let t = self.tab()?;
+        t.canvas.export(&t.doc, &self.fonts)
+    }
+
+    fn request_copy(&mut self) -> Request {
+        match self.export_active() {
+            Some(img) => {
+                self.status = "클립보드에 넣었습니다".into();
+                Request::Copy(img)
+            }
+            None => Request::None,
+        }
+    }
+
+    fn request_save(&mut self) -> Request {
+        match self.export_active() {
+            Some(img) => {
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.doc.mark_clean();
+                }
+                Request::Save(img)
+            }
+            None => Request::None,
+        }
+    }
+
+    fn request_save_as(&mut self) -> Request {
+        match self.export_active() {
+            Some(img) => {
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.doc.mark_clean();
+                }
+                Request::SaveAs(img)
+            }
+            None => Request::None,
+        }
+    }
+
+    /// 탭을 닫는다. 편집 중이면 묻는다.
+    ///
+    /// 마지막 탭을 닫으면 창을 숨기고 `Idle`을 돌려준다 — 호스트는 그때
+    /// 프로세스를 접는다. 빈 창을 띄워 둔 채로 자원을 들고 있을 이유가 없다.
+    pub fn close_tab(&mut self, ui: &mut Ui, index: usize) -> Request {
+        if index >= self.tabs.len() {
+            return Request::None;
+        }
+        if self.tabs[index].doc.dirty() {
+            let ok = dialogs::confirm(
+                "quriEditor",
+                &format!("'{}' 탭에 저장하지 않은 편집이 있습니다.\n그대로 닫을까요?", self.tabs[index].title),
+            );
+            if !ok {
+                return Request::None;
+            }
+        }
+        self.tabs.remove(index);
+        if self.active >= self.tabs.len() {
+            self.active = self.tabs.len().saturating_sub(1);
+        }
+        if self.tabs.is_empty() {
+            qc_info!("마지막 탭을 닫았습니다");
+            ui.hide(self.window);
+            self.closed = true;
+            return Request::Idle;
+        }
+        self.next_number = self.tabs[self.active].doc.next_number();
+        self.redraw(ui);
+        Request::None
+    }
+
+    fn activate(&mut self, ui: &mut Ui, item: Item) -> Request {
+        match item {
+            Item::Tool(t) => {
+                self.set_tool(t);
+                Request::None
+            }
+            Item::NumberValue => {
+                // 1~99 중에서 고른다. 목록 창을 따로 띄우지 않고 열 단위로
+                // 올린다 — 매뉴얼을 쓰다 "다음은 10번부터"가 필요한 정도다.
+                self.next_number = if self.next_number >= 91 { 1 } else { self.next_number + 10 };
+                self.status = format!("다음 번호 {}", self.next_number);
+                Request::None
+            }
+            Item::Smoothing => {
+                self.drag_smoothing(self.hover_at.0);
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.doc.end_interactive();
+                }
+                self.prefs_dirty = true;
+                self.prefs_request()
+            }
+            Item::RotateLeft => { self.rotate(-90); Request::None }
+            Item::RotateRight => { self.rotate(90); Request::None }
+            Item::Undo => { self.undo(); Request::None }
+            Item::Redo => { self.redo(); Request::None }
+            Item::Copy => self.request_copy(),
+            Item::Save => self.request_save(),
+            Item::SaveAs => self.request_save_as(),
+            Item::Swatch(i) => {
+                if let Some(c) = self.palette.get(i).copied() {
+                    // 견본은 "무슨 색"만 정한다. 맞춰 둔 투명도는 그대로 둔다.
+                    let keep = qc_core::render::color::alpha8(self.color);
+                    self.set_color(qc_core::render::color::with_alpha8(c, keep), false);
+                }
+                Request::None
+            }
+            Item::PaletteOpen => {
+                let at = self.popup_anchor(ui, Item::PaletteOpen);
+                self.open_color_picker(ui, None, at);
+                self.prefs_request()
+            }
+            // 자주 쓰는 굵기를 차례로 돈다. 슬라이더로 아무 값이나 줄 수
+            // 있지만, 3px·8px 같은 흔한 값은 한 번에 닿는 편이 빠르다.
+            Item::ThicknessDot => {
+                const PRESETS: [f32; 7] = [1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 20.0];
+                let next = PRESETS
+                    .iter()
+                    .find(|v| **v > self.thickness + 0.01)
+                    .copied()
+                    .unwrap_or(PRESETS[0]);
+                self.set_thickness(next);
+                self.prefs_request()
+            }
+            Item::ThicknessSlider => {
+                self.drag_thickness(self.hover_at.0);
+                self.prefs_request()
+            }
+            Item::AlphaSlider => {
+                self.drag_alpha(self.hover_at.0);
+                Request::None
+            }
+            Item::Close => self.close_tab(ui, self.active),
+            Item::Tab(i) => {
+                if i < self.tabs.len() {
+                    self.active = i;
+                    self.next_number = self.tabs[i].doc.next_number();
+                }
+                Request::None
+            }
+            Item::TabClose(i) => self.close_tab(ui, i),
+        }
+    }
+
+    fn hit(&self, x: f32, y: f32) -> Option<Item> {
+        self.hots
+            .iter()
+            .find(|h| h.enabled && w::hit(h.rect, x, y))
+            .map(|h| h.item)
+    }
+}
+
+/// 문서를 90도 돌린다. 배경뿐 아니라 **주석 좌표도 같이 돌린다.**
+///
+/// 좌표를 그대로 두고 그릴 때만 돌리면 히트테스트·핸들·마스킹이 전부 회전을
+/// 알아야 한다. 한 번 돌려 두면 그 네 군데가 회전을 모르는 채로 돌아간다.
+fn rotate_document(doc: &mut Document, delta: i32) {
+    let (w, h) = (doc.width(), doc.height());
+    // 지금까지의 회전을 반영한 "보이는 크기"가 기준이다.
+    let (vw, vh) = if doc.rotation() % 180 == 0 { (w, h) } else { (h, w) };
+    let cw = if delta > 0 { 1 } else { 3 }; // 반시계 = 시계 3번
+
+    doc.rotate(delta);
+
+    // DocState를 직접 고칠 수 없으므로 도형을 하나씩 바꿔 넣는다.
+    // (rotate가 이미 Undo 스냅샷을 남겼으므로 여기서는 남기지 않는다)
+    let mut shapes: Vec<Shape> = doc.shapes().to_vec();
+    let mut size = (vw, vh);
+    for _ in 0..cw {
+        for s in &mut shapes {
+            rotate_shape_90(s, size.0, size.1);
+        }
+        size = (size.1, size.0);
+    }
+    doc.begin_interactive();
+    for (i, s) in shapes.into_iter().enumerate() {
+        doc.update_interactive(i, s);
+    }
+    doc.end_interactive();
+}
+
+/// (x, y) → (h - y, x) : 시계 방향 90도.
+fn rotate_shape_90(s: &mut Shape, _w: u32, h: u32) {
+    let f = |p: Point| Point::new(h as f32 - p.y, p.x);
+    s.p0 = f(s.p0);
+    s.p1 = f(s.p1);
+    for p in &mut s.points {
+        *p = f(*p);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 그리기
+//
+// 배치와 히트테스트를 한 함수에서 한다. 레이아웃을 따로 두면 두 곳이
+// 어긋나서 "보이는 자리와 눌리는 자리가 다른" 버그가 나는데, 그게 제일
+// 찾기 어렵다. 그려 나가면서 `hots`에 같은 사각형을 등록한다.
+// ---------------------------------------------------------------------------
+
+impl EditorWindow {
+    pub fn redraw(&mut self, ui: &mut Ui) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let (w, h) = ui.size(self.window);
+        let (vw, vh) = (w as f32, h as f32);
+        self.hots.clear();
+
+        // 표면의 픽스맵을 잠시 꺼내 쓴다. 그려 나가는 동안 `self`를
+        // 통째로 빌려야 해서, 표면 빌림과 겹치지 않게 떼어 둔다.
+        let mut pm = match ui.surface(self.window) {
+            Some(s) => std::mem::replace(s.pixmap(), tiny_skia::Pixmap::new(1, 1).unwrap()),
+            None => return,
+        };
+        pm.fill(theme::bg());
+
+        let mut y = 0.0;
+        if self.tabs.len() > 1 {
+            self.draw_tabbar(&mut pm, vw);
+            y += TABBAR_H;
+        }
+        self.draw_toolbar(&mut pm, y, vw);
+
+        // 캔버스
+        let area = self.canvas_area();
+        {
+            let active = self.active;
+            let crop_preview = self.cropping.map(|(a, b)| {
+                Rect::from_points(a.x as i32, a.y as i32, b.x as i32, b.y as i32)
+            });
+            let draft = self.drafting.clone();
+            if let Some(t) = self.tabs.get(active) {
+                t.canvas.render(
+                    &mut pm,
+                    &t.doc,
+                    &t.view,
+                    area,
+                    &self.fonts,
+                    draft.as_ref(),
+                    crop_preview,
+                );
+            }
+        }
+
+        self.draw_status(&mut pm, vh, vw);
+
+        // 툴팁은 마지막에 — 무엇 위에도 올라와야 한다.
+        if let Some(item) = self.hover {
+            if self.pressed.is_none() {
+                if let Some(h) = self.hots.iter().find(|h| h.item == item) {
+                    if !h.tip.is_empty() {
+                        let tip = h.tip.clone();
+                        w::tooltip(&mut pm, &self.fonts, h.rect.left(), h.rect.bottom() + 6.0, &tip, 1.0);
+                    }
+                }
+            }
+        }
+
+        if let Some(s) = ui.surface(self.window) {
+            *s.pixmap() = pm;
+            s.present_all();
+        }
+    }
+
+    fn draw_tabbar(&mut self, pm: &mut tiny_skia::Pixmap, vw: f32) {
+        w::fill_rect(pm, w::rect(0.0, 0.0, vw, TABBAR_H), theme::bg_sunken());
+        let count = self.tabs.len().max(1);
+        let tab_w = ((vw - 8.0) / count as f32).min(220.0).max(90.0);
+        let close_w = 20.0;
+
+        for i in 0..self.tabs.len() {
+            let x = 4.0 + i as f32 * (tab_w + 2.0);
+            let r = w::rect(x, 3.0, tab_w, TABBAR_H - 4.0);
+            let active = i == self.active;
+            let hovered = self.hover == Some(Item::Tab(i));
+            let bg = if active {
+                theme::bg_raised()
+            } else if hovered {
+                theme::bg_hover()
+            } else {
+                theme::rgba(0, 0, 0, 0)
+            };
+            w::fill_rounded(pm, r, 6.0, bg);
+            if active {
+                w::fill_rect(pm, w::rect(x + 6.0, TABBAR_H - 3.0, tab_w - 12.0, 2.0), theme::accent());
+            }
+
+            // 편집한 탭은 제목 앞에 •
+            let dirty = self.tabs[i].doc.dirty();
+            let title = format!("{}{}", if dirty { "• " } else { "" }, self.tabs[i].title);
+            let shown = self.fonts.ellipsize(&title, theme::FONT_SIZE_SMALL, false, tab_w - close_w - 16.0);
+            let fg = if active { theme::text() } else { theme::text_dim() };
+            self.fonts.draw_top_left(pm, &shown, x + 8.0, 8.0, theme::FONT_SIZE_SMALL, false, fg);
+
+            // 닫기 ×
+            let cr = w::rect(x + tab_w - close_w - 4.0, 7.0, close_w, close_w);
+            if self.hover == Some(Item::TabClose(i)) {
+                w::fill_rounded(pm, cr, 4.0, theme::bg_active());
+            }
+            let cx = cr.left() + cr.width() / 2.0;
+            let cy = cr.top() + cr.height() / 2.0;
+            let s = 4.0;
+            w::line(pm, cx - s, cy - s, cx + s, cy + s, theme::text_dim(), 1.4);
+            w::line(pm, cx + s, cy - s, cx - s, cy + s, theme::text_dim(), 1.4);
+
+            self.hots.push(Hot { item: Item::Tab(i), rect: r, tip: self.tabs[i].title.clone(), enabled: true });
+            self.hots.push(Hot { item: Item::TabClose(i), rect: cr, tip: "탭 닫기  Ctrl+W".into(), enabled: true });
+        }
+    }
+
+    /// 툴바. 배치 순서까지 Windows 판과 같다.
+    ///
+    /// ```text
+    /// [도구 13개(번호 고르개 포함)] | [회전·되돌리기] | [색 8] | [굵기 5] | [다듬기 슬라이더]
+    ///                                                      … 오른쪽 끝 → [복사][저장][다른이름][닫기]
+    /// ```
+    fn draw_toolbar(&mut self, pm: &mut tiny_skia::Pixmap, top: f32, vw: f32) {
+        w::fill_rect(pm, w::rect(0.0, top, vw, TOOLBAR_H), theme::toolbar_back());
+        w::separator(pm, 0.0, vw, top + TOOLBAR_H - 1.0);
+
+        let by = top + (TOOLBAR_H - BTN) / 2.0;
+        let sy = top + (TOOLBAR_H - SWATCH) / 2.0;
+        let mut x = EDGE_PAD;
+
+        // 1) 도구. 번호 고르개는 번호 도구 바로 옆에 둔다 — 떨어뜨려 놓으면
+        //    둘이 한 쌍인 줄 모른다.
+        for tool in TOOLS {
+            let r = w::rect(x, by, BTN, BTN);
+            self.icon_button(pm, r, tool.icon(), Item::Tool(tool), self.tool == tool, true,
+                format!("{}  {}", tool.label(), tool.accel()));
+            x += BTN + BTN_GAP;
+
+            if tool == Tool::Number {
+                let nr = w::rect(x, by, BTN, BTN);
+                self.icon_button(pm, nr, Icon::NumberValue(self.next_number), Item::NumberValue,
+                    false, true, "다음에 찍을 번호 (눌러서 10씩)".into());
+                x += BTN + BTN_GAP;
+            }
+        }
+
+        // 2) 회전 · 되돌리기
+        x += SEP;
+        let can_undo = self.tab().map(|t| t.doc.can_undo()).unwrap_or(false);
+        let can_redo = self.tab().map(|t| t.doc.can_redo()).unwrap_or(false);
+        for (item, icon, tip, enabled) in [
+            (Item::RotateLeft, Icon::RotateLeft, "왼쪽으로 90° 돌리기", true),
+            (Item::RotateRight, Icon::RotateRight, "오른쪽으로 90° 돌리기", true),
+            (Item::Undo, Icon::Undo, "되돌리기  Ctrl+Z", can_undo),
+            (Item::Redo, Icon::Redo, "다시하기  Ctrl+Y", can_redo),
+        ] {
+            let r = w::rect(x, by, BTN, BTN);
+            self.icon_button(pm, r, icon, item, false, enabled, tip.into());
+            x += BTN + BTN_GAP;
+        }
+
+        // 3) 색 견본 — 상자는 공통으로 그리고 안쪽만 자기 색으로 칠한다.
+        //    칸은 **오른쪽 클릭으로 바꿀 수 있다.** 여덟 색 고정으로는
+        //    캡처 안의 색을 맞출 수 없어서 열어 두었다.
+        x += SEP;
+        let palette = self.palette.clone();
+        for (i, c) in palette.iter().enumerate() {
+            let r = w::rect(x, sy, SWATCH, SWATCH);
+            let active = qc_core::render::color::same(self.color, *c);
+            self.button_background(pm, r, active, self.hover == Some(Item::Swatch(i)));
+            let inner = w::rect(r.left() + 3.0, r.top() + 3.0, r.width() - 6.0, r.height() - 6.0);
+            w::fill_rounded(pm, inner, 3.0, *c);
+            w::stroke_rounded(pm, inner, 3.0, theme::rgba(0xFF, 0xFF, 0xFF, 0x59), 1.0);
+            self.hots.push(Hot {
+                item: Item::Swatch(i),
+                rect: r,
+                tip: format!("{}  ·  키 {}  ·  오른쪽 클릭으로 바꾸기",
+                    qc_core::render::color::to_hex(*c), i + 1),
+                enabled: true,
+            });
+            x += SWATCH + BTN_GAP;
+        }
+
+        // 팔레트 단추 — 지금 색을 선택기로 고른다.
+        {
+            let r = w::rect(x, sy, SWATCH, SWATCH);
+            let in_palette = palette.iter().any(|c| qc_core::render::color::same(self.color, *c));
+            self.button_background(pm, r, !in_palette, self.hover == Some(Item::PaletteOpen));
+            let inner = w::rect(r.left() + 3.0, r.top() + 3.0, r.width() - 6.0, r.height() - 6.0);
+            w::fill_rounded(pm, inner, 3.0, self.color);
+            w::stroke_rounded(pm, inner, 3.0, theme::rgba(0xFF, 0xFF, 0xFF, 0x59), 1.0);
+            // 오른쪽 아래에 작은 꺾쇠로 "열린다"는 표시.
+            let (bx, byy) = (r.right() - 4.0, r.bottom() - 4.0);
+            w::line(pm, bx - 5.0, byy - 1.0, bx - 1.0, byy - 1.0, theme::rgb(0xFF, 0xFF, 0xFF), 1.4);
+            w::line(pm, bx - 1.0, byy - 5.0, bx - 1.0, byy - 1.0, theme::rgb(0xFF, 0xFF, 0xFF), 1.4);
+            self.hots.push(Hot {
+                item: Item::PaletteOpen,
+                rect: r,
+                tip: "색 고르기 (스포이드로 화면에서 뽑을 수 있습니다)".into(),
+                enabled: true,
+            });
+            x += SWATCH + BTN_GAP;
+        }
+
+        // 4) 굵기 — 점은 지금 굵기를 그대로 보여 주고(눌러서 흔한 값으로
+        //    돈다), 슬라이더로 1~48을 연속으로 준다. 전에는 다섯 값만 있었다.
+        x += SEP;
+        {
+            let r = w::rect(x, by, BTN, BTN);
+            self.button_background(pm, r, false, self.hover == Some(Item::ThicknessDot));
+            let rad = (self.thickness * 0.5 + 1.0).min(BTN / 2.0 - 3.0);
+            let (ccx, ccy) = (r.left() + r.width() / 2.0, r.top() + r.height() / 2.0);
+            w::fill_ellipse(pm, w::rect(ccx - rad, ccy - rad, rad * 2.0, rad * 2.0), theme::toolbar_icon());
+            self.hots.push(Hot {
+                item: Item::ThicknessDot,
+                rect: r,
+                tip: format!("굵기 {:.0}px  ·  눌러서 자주 쓰는 값으로  ·  [ ] 키로 한 칸씩", self.thickness),
+                enabled: true,
+            });
+            x += BTN + BTN_GAP;
+        }
+
+        // 5) 오른쪽 묶음은 끝에서부터 역순으로 붙인다.
+        let right_items: [(Item, Icon, &str, bool); 4] = [
+            (Item::Close, Icon::Close, "탭 닫기  Ctrl+W", true),
+            (Item::SaveAs, Icon::SaveAs, "다른 이름으로 저장  Ctrl+Shift+S", true),
+            (Item::Save, Icon::Save, "설정한 폴더에 저장  Ctrl+S", true),
+            (Item::Copy, Icon::Copy, "클립보드로 복사  Ctrl+C", true),
+        ];
+        let right_group = vw - EDGE_PAD - right_items.len() as f32 * (BTN + BTN_GAP);
+        let mut rx = vw - EDGE_PAD - BTN;
+        for (item, icon, tip, enabled) in right_items {
+            let r = w::rect(rx, by, BTN, BTN);
+            self.icon_button(pm, r, icon, item, false, enabled, tip.into());
+            rx -= BTN + BTN_GAP;
+        }
+
+        // 5) 굵기 슬라이더 + 6) 다듬기 슬라이더. 둘 다 오른쪽 묶음 앞까지만
+        //    쓰고, 자리가 모자라면 뒤쪽부터 접는다 — 버튼을 밀어내는 것보다 낫다.
+        let thickness_track = {
+            let avail = right_group - x - SLIDER_VALUE_W - BTN_GAP - SEP;
+            let track = THICKNESS_TRACK.min(avail);
+            if track >= SLIDER_TRACK_MIN {
+                self.draw_thickness_slider(pm, w::rect(x, by, track, BTN));
+                x += track + SLIDER_VALUE_W + BTN_GAP;
+                track
+            } else {
+                0.0
+            }
+        };
+        let _ = thickness_track;
+
+        // 5b) 투명도 슬라이더.
+        {
+            let avail = right_group - x - SLIDER_VALUE_W - 10.0 - SEP;
+            let track = ALPHA_TRACK.min(avail);
+            if track >= SLIDER_TRACK_MIN {
+                x += SEP;
+                self.draw_alpha_slider(pm, w::rect(x, by, track, BTN));
+                x += track + SLIDER_VALUE_W + 10.0;
+            }
+        }
+
+        // 6) 자유선 다듬기 슬라이더.
+        //
+        // 도구가 펜일 때만 내놓고 싶지만 그러면 쓸 수가 없다. 이미 그린 선을
+        // 고치려면 먼저 선택 도구로 집어야 하는데, 그 순간 슬라이더가
+        // 사라지기 때문이다. 그래서 늘 두고, 지금 아무 데도 먹지 않을 때만
+        // 흐리게 그린다. 창이 좁으면 홈을 줄이고, 그래도 안 들어가면 접는다
+        // — 버튼을 밀어내는 것보다 낫다.
+        let avail = right_group - (x + SEP) - SLIDER_VALUE_W - BTN_GAP;
+        let track = SLIDER_TRACK_MAX.min(avail);
+        if track >= SLIDER_TRACK_MIN {
+            x += SEP;
+            self.draw_smoothing_slider(pm, w::rect(x, by, track, BTN));
+        }
+    }
+
+    /// 굵기 슬라이더. 손잡이 왼쪽이 강조색이고, 오른쪽에 숫자를 적는다.
+    fn draw_thickness_slider(&mut self, pm: &mut tiny_skia::Pixmap, r: SkRect) {
+        use qc_core::app::settings::{MAX_THICKNESS, MIN_THICKNESS};
+        let hovered = self.hover == Some(Item::ThicknessSlider) || self.pressed == Some(Item::ThicknessSlider);
+        let t = (self.thickness - MIN_THICKNESS) / (MAX_THICKNESS - MIN_THICKNESS);
+
+        let cy = r.top() + r.height() / 2.0;
+        let x0 = r.left() + SLIDER_KNOB;
+        let x1 = r.right() - SLIDER_KNOB;
+        let span = (x1 - x0).max(1.0);
+        let knob_x = x0 + span * t.clamp(0.0, 1.0);
+
+        let th = 3.0;
+        w::fill_rounded(pm, w::rect(x0, cy - th / 2.0, x1 - x0, th), th, theme::toolbar_icon_dim());
+        if knob_x > x0 + 0.5 {
+            w::fill_rounded(pm, w::rect(x0, cy - th / 2.0, knob_x - x0, th), th, theme::toolbar_accent());
+        }
+        let kr = SLIDER_KNOB;
+        let knob = if hovered { theme::toolbar_accent() } else { theme::toolbar_icon() };
+        w::fill_ellipse(pm, w::rect(knob_x - kr, cy - kr, kr * 2.0, kr * 2.0), knob);
+        w::stroke_ellipse(pm, w::rect(knob_x - kr, cy - kr, kr * 2.0, kr * 2.0), theme::toolbar_back(), 1.5);
+
+        let text = format!("{:.0}", self.thickness);
+        let fg = if hovered { theme::toolbar_icon() } else { theme::toolbar_icon_dim() };
+        let m = self.fonts.metrics(theme::FONT_SIZE_SMALL, false);
+        self.fonts.draw(pm, &text, r.right() + 5.0,
+            cy - (m.ascent + m.descent) / 2.0 + m.ascent, theme::FONT_SIZE_SMALL, false, fg);
+
+        self.hots.push(Hot {
+            item: Item::ThicknessSlider,
+            rect: r,
+            tip: format!("선 굵기 {:.0}px (1~48)", self.thickness),
+            enabled: true,
+        });
+    }
+
+    /// 투명도 슬라이더. 홈 바탕에 체커보드를 깔아 "이게 투명도"임을
+    /// 글자 없이 알 수 있게 한다 — 툴바에 슬라이더가 셋이라 서로 구분이
+    /// 돼야 한다.
+    fn draw_alpha_slider(&mut self, pm: &mut tiny_skia::Pixmap, r: SkRect) {
+        use qc_core::render::color;
+        let hovered = self.hover == Some(Item::AlphaSlider) || self.pressed == Some(Item::AlphaSlider);
+        let a = self.color.alpha().clamp(0.0, 1.0);
+
+        let cy = r.top() + r.height() / 2.0;
+        let x0 = r.left() + SLIDER_KNOB;
+        let x1 = r.right() - SLIDER_KNOB;
+        let span = (x1 - x0).max(1.0);
+        let knob_x = x0 + span * a;
+
+        let th = 7.0;
+        let track = w::rect(x0, cy - th / 2.0, x1 - x0, th);
+        color::draw_checker(pm, track, 3.5);
+        // 지나온 쪽만 지금 색으로 덮는다. 오른쪽으로 갈수록 진해진다.
+        if knob_x > x0 + 0.5 {
+            w::fill_rect(pm, w::rect(x0, cy - th / 2.0, knob_x - x0, th),
+                color::with_alpha8(self.color, 255));
+        }
+        w::stroke_rect(pm, track, theme::rgba(0xFF, 0xFF, 0xFF, 0x30), 1.0);
+
+        let kr = SLIDER_KNOB;
+        let knob = if hovered { theme::toolbar_accent() } else { theme::toolbar_icon() };
+        w::fill_ellipse(pm, w::rect(knob_x - kr, cy - kr, kr * 2.0, kr * 2.0), knob);
+        w::stroke_ellipse(pm, w::rect(knob_x - kr, cy - kr, kr * 2.0, kr * 2.0), theme::toolbar_back(), 1.5);
+
+        let text = format!("{}%", (a * 100.0).round() as i32);
+        let fg = if hovered { theme::toolbar_icon() } else { theme::toolbar_icon_dim() };
+        let m = self.fonts.metrics(theme::FONT_SIZE_SMALL, false);
+        self.fonts.draw(pm, &text, r.right() + 5.0,
+            cy - (m.ascent + m.descent) / 2.0 + m.ascent, theme::FONT_SIZE_SMALL, false, fg);
+
+        self.hots.push(Hot {
+            item: Item::AlphaSlider,
+            rect: r,
+            tip: format!("투명도 {}% — 0%면 안 보입니다", (a * 100.0).round() as i32),
+            enabled: true,
+        });
+    }
+
+    fn drag_alpha(&mut self, x: f32) {
+        let Some(h) = self.hots.iter().find(|h| h.item == Item::AlphaSlider) else { return };
+        let t = ((x - h.rect.left() - SLIDER_KNOB) / (h.rect.width() - SLIDER_KNOB * 2.0)).clamp(0.0, 1.0);
+        self.set_alpha((t * 255.0).round() as u8);
+    }
+
+    /// 투명도만 바꾼다. 견본 칸의 색은 건드리지 않는다 — 칸은 "무슨 색"을,
+    /// 이 슬라이더는 "얼마나 진하게"를 정한다.
+    fn set_alpha(&mut self, a: u8) {
+        use qc_core::render::color;
+        if color::alpha8(self.color) == a {
+            return;
+        }
+        self.color = color::with_alpha8(self.color, a);
+        self.status = format!("투명도 {}%", (a as f32 / 255.0 * 100.0).round() as i32);
+        self.apply_style_to_selection();
+    }
+
+    fn drag_thickness(&mut self, x: f32) {
+        use qc_core::app::settings::{MAX_THICKNESS, MIN_THICKNESS};
+        let Some(h) = self.hots.iter().find(|h| h.item == Item::ThicknessSlider) else { return };
+        let t = ((x - h.rect.left() - SLIDER_KNOB) / (h.rect.width() - SLIDER_KNOB * 2.0)).clamp(0.0, 1.0);
+        self.set_thickness(MIN_THICKNESS + t * (MAX_THICKNESS - MIN_THICKNESS));
+    }
+
+    /// 툴바 항목 아래쪽을 가리키는 좌표 (팝업을 거기에 띄운다).
+    fn popup_anchor(&self, ui: &Ui, item: Item) -> (i32, i32) {
+        let local = self
+            .hots
+            .iter()
+            .find(|h| h.item == item)
+            .map(|h| (h.rect.left(), h.rect.bottom() + 4.0))
+            .unwrap_or((40.0, TOOLBAR_H));
+        ui.window_to_screen(self.window, local.0 as i32, local.1 as i32)
+    }
+
+    /// 바뀐 설정이 있으면 호스트에 넘긴다.
+    fn prefs_request(&mut self) -> Request {
+        match self.take_prefs() {
+            Some(p) => Request::PrefsChanged(p),
+            None => Request::None,
+        }
+    }
+
+    /// 다듬기 슬라이더. 지나온 쪽은 강조색, 남은 쪽은 흐리게 — 어디까지
+    /// 왔는지 한눈에 보인다.
+    fn draw_smoothing_slider(&mut self, pm: &mut tiny_skia::Pixmap, r: SkRect) {
+        // 펜·형광펜을 쥐고 있거나 자유선을 골라 둔 때만 지금 영향을 준다.
+        let live = matches!(self.tool, Tool::Pen | Tool::Highlighter) || self.selected_stroke().is_some();
+        let hovered = self.hover == Some(Item::Smoothing) || self.pressed == Some(Item::Smoothing);
+        let fill = if live { theme::toolbar_accent() } else { theme::toolbar_icon_dim() };
+
+        let cy = r.top() + r.height() / 2.0;
+        // 손잡이가 양 끝에서 홈 밖으로 나가지 않도록 안쪽으로 물려 둔다.
+        let x0 = r.left() + SLIDER_KNOB;
+        let x1 = r.right() - SLIDER_KNOB;
+        let span = (x1 - x0).max(1.0);
+        let knob_x = x0 + span * self.smoothing.clamp(0.0, 1.0);
+
+        let th = 3.0;
+        w::fill_rounded(pm, w::rect(x0, cy - th / 2.0, x1 - x0, th), th, theme::toolbar_icon_dim());
+        if knob_x > x0 + 0.5 {
+            w::fill_rounded(pm, w::rect(x0, cy - th / 2.0, knob_x - x0, th), th, fill);
+        }
+
+        let knob = if hovered && live {
+            theme::toolbar_accent()
+        } else if live {
+            theme::toolbar_icon()
+        } else {
+            theme::toolbar_icon_dim()
+        };
+        let kr = SLIDER_KNOB;
+        w::fill_ellipse(pm, w::rect(knob_x - kr, cy - kr, kr * 2.0, kr * 2.0), knob);
+        w::stroke_ellipse(pm, w::rect(knob_x - kr, cy - kr, kr * 2.0, kr * 2.0), theme::toolbar_back(), 1.5);
+
+        // 숫자는 홈 오른쪽 **바깥**에 — 히트 영역 안에 넣으면 그 위에서
+        // 끌기 시작할 때 값이 끝으로 튄다.
+        let text = format!("{}", (self.smoothing * 100.0).round() as i32);
+        let fg = if hovered { theme::toolbar_icon() } else { theme::toolbar_icon_dim() };
+        let m = self.fonts.metrics(theme::FONT_SIZE_SMALL, false);
+        self.fonts.draw(pm, &text, r.right() + 3.0,
+            cy - (m.ascent + m.descent) / 2.0 + m.ascent, theme::FONT_SIZE_SMALL, false, fg);
+
+        self.hots.push(Hot {
+            item: Item::Smoothing,
+            rect: r,
+            tip: format!("자유선 다듬기 {} — 0이면 그은 그대로", (self.smoothing * 100.0).round() as i32),
+            enabled: true,
+        });
+    }
+
+    /// 버튼 바탕. Windows 판과 같은 규칙 — 고른 것은 옅은 강조색으로 채우고
+    /// 테두리를 두르고, 올려 둔 것은 흰색을 아주 옅게 깐다. 아이콘 자체는
+    /// 두 경우 모두 같은 색이다(고른 것을 흰 글씨로 뒤집지 않는다).
+    fn button_background(&self, pm: &mut tiny_skia::Pixmap, r: SkRect, active: bool, hovered: bool) {
+        if active {
+            w::fill_rounded(pm, r, 5.0, theme::toolbar_active());
+            w::stroke_rounded(pm, r, 5.0, theme::toolbar_accent(), 1.2);
+        } else if hovered {
+            w::fill_rounded(pm, r, 5.0, theme::toolbar_hover());
+        }
+    }
+
+    /// 아이콘 버튼 하나. 바탕을 깔고 그 위에 도형을 그린다.
+    fn icon_button(
+        &mut self,
+        pm: &mut tiny_skia::Pixmap,
+        r: SkRect,
+        icon: Icon,
+        item: Item,
+        active: bool,
+        enabled: bool,
+        tip: String,
+    ) {
+        let hovered = enabled && (self.hover == Some(item) || self.pressed == Some(item));
+        self.button_background(pm, r, active, hovered);
+        // 할 수 없는 것(되돌릴 게 없는 Undo 등)은 흐리게. Windows 판과 같다.
+        let color = if enabled { theme::toolbar_icon() } else { theme::toolbar_icon_dim() };
+        icons::draw(pm, &self.fonts, icon, r, color, 1.0);
+        self.hots.push(Hot { item, rect: r, tip, enabled });
+    }
+
+    fn draw_status(&mut self, pm: &mut tiny_skia::Pixmap, vh: f32, vw: f32) {
+        let y = vh - STATUS_H;
+        w::fill_rect(pm, w::rect(0.0, y, vw, STATUS_H), theme::bg_raised());
+        w::separator(pm, 0.0, vw, y);
+
+        let left = if self.editing_text.is_some() {
+            "글자 입력 중 — Enter 확정 · Esc 취소".to_string()
+        } else {
+            self.status.clone()
+        };
+        self.fonts.draw_top_left(pm, &left, 10.0, y + 4.0, theme::FONT_SIZE_SMALL, false, theme::text_dim());
+
+        if let Some(t) = self.tab() {
+            let (iw, ih) = t.canvas.visible_size(&t.doc);
+            let right = format!(
+                "{}×{}   {}%   주석 {}개{}",
+                iw, ih,
+                (t.view.zoom * 100.0).round() as i32,
+                t.doc.shapes().len(),
+                if t.doc.dirty() { "   •편집함" } else { "" }
+            );
+            let tw = self.fonts.measure(&right, theme::FONT_SIZE_SMALL, false);
+            self.fonts.draw_top_left(
+                pm, &right, vw - tw - 10.0, y + 4.0,
+                theme::FONT_SIZE_SMALL, false, theme::text_faint(),
+            );
+        }
+    }
+}
+
