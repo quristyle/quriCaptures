@@ -1,0 +1,14 @@
+// 실행 파일에 붙는 아이콘.
+//
+// 매니페스트는 **여기 없다.** 그쪽은 `embed-manifest` 가 순수 Rust 로
+// 심으므로(crates/qc-winres), 여기서 또 넣으면 RT_MANIFEST 가 둘이 되어
+// 링커가 거절한다.
+//
+// 아이콘 원본은 저장소 루트의 docs/favicon_quri_capture.ico 하나뿐이다.
+// 우분투 판도 같은 파일을 실행 파일에 박아 넣으므로
+// (crates/qc-core/src/app/icon.rs), 디자인을 손보면 두 판에 같이 반영된다.
+// 복사해 두면 어긋나므로 여기서 바로 가리킨다.
+// (경로는 이 .rc 파일 기준으로 풀린다.)
+
+// 1 = 가장 작은 번호. 탐색기와 작업 표시줄이 그 번호를 대표 아이콘으로 쓴다.
+1 ICON "../../../docs/favicon_quri_capture.ico"

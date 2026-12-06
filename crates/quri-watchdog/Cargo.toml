@@ -1,0 +1,23 @@
+[package]
+name = "quri-watchdog"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "quriWatchdog"
+path = "src/main.rs"
+
+[build-dependencies]
+qc-winres.workspace = true
+
+[dependencies]
+qc-core.workspace = true
+tiny-skia.workspace = true
+image.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+x11rb.workspace = true
+libc.workspace = true

@@ -1,0 +1,33 @@
+# ---------------------------------------------------------------------------
+# 줄 끝을 못 박는다.
+#
+# 두 OS 에서 개발하는 저장소라 이것이 조용한 사고의 단골 자리다.
+#
+#   · CRLF 가 섞인 `.sh` 는 리눅스에서 `bad interpreter: /usr/bin/env bash^M`
+#     하나로 끝난다. 파일을 열어 봐도 눈에 보이지 않는다.
+#   · BOM 이나 LF 뿐인 `.ps1` 은 Windows PowerShell 5.1 이 ANSI 로 읽어
+#     한글 주석이 깨지고, 따옴표 짝이 어긋나 파싱이 통째로 실패한다.
+#     실제로 build-windows.ps1 이 그렇게 한 번 안 돌았다.
+#
+# `core.autocrlf` 설정은 사람마다 다르다. 저장소가 직접 정해 둔다.
+# ---------------------------------------------------------------------------
+
+# 기본은 git 이 알아서 텍스트인지 판단하게 둔다.
+* text=auto
+
+# 리눅스에서 실행되는 것 — 반드시 LF.
+*.sh        text eol=lf
+*.bash      text eol=lf
+Makefile    text eol=lf
+*.desktop   text eol=lf
+
+# Windows 에서 실행되는 것 — CRLF.
+*.ps1       text eol=crlf
+*.cmd       text eol=crlf
+*.bat       text eol=crlf
+
+# 손대면 안 되는 것.
+*.ico       binary
+*.png       binary
+*.jpg       binary
+*.webp      binary

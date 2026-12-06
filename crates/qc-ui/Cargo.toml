@@ -1,0 +1,37 @@
+[package]
+name = "qc-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "quriCapture 편집기가 올라앉는 플랫폼 중립 창·표면·입력 층"
+
+[dependencies]
+qc-core.workspace = true
+tiny-skia.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+x11rb.workspace = true
+libc.workspace = true
+# 트레이(StatusNotifierItem)와 알림(org.freedesktop.Notifications). 둘 다
+# 리눅스 데스크톱 규약이라 Windows 쪽 대응은 Win32 함수로 따로 있다.
+ksni.workspace = true
+notify-rust.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+# X11 전용 개발용 탐침 두 개. `--all-targets` 가 Windows 에서 이것까지
+# 빌드하려 들지 않게 기능 뒤에 둔다.
+#
+#   cargo run -p qc-ui --features x11-probes --example xembed_probe
+[features]
+x11-probes = []
+
+[[example]]
+name = "render_smoke"
+required-features = ["x11-probes"]
+
+[[example]]
+name = "xembed_probe"
+required-features = ["x11-probes"]

@@ -1,0 +1,12 @@
+[package]
+name = "qc-winres"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "세 실행 파일의 빌드 스크립트가 함께 쓰는 Windows 리소스 심기"
+
+# 빌드 스크립트에서만 쓴다. 실행 파일에는 한 바이트도 들어가지 않는다.
+[dependencies]
+embed-manifest = "1.5"
+embed-resource = "3"
