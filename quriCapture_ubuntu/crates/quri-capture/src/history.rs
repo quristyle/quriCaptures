@@ -180,10 +180,10 @@ pub enum HistoryAction {
     None,
 }
 
-const CELL_W: f32 = 196.0;
-const CELL_H: f32 = 152.0;
-const GAP: f32 = 12.0;
-const HEADER_H: f32 = 44.0;
+fn cell_w() -> f32 { theme::px(196.0) }
+fn cell_h() -> f32 { theme::px(152.0) }
+fn gap() -> f32 { theme::px(12.0) }
+fn header_h() -> f32 { theme::px(44.0) }
 
 pub struct HistoryWindow {
     window: WindowId,
@@ -204,8 +204,8 @@ pub struct HistoryWindow {
 impl HistoryWindow {
     pub fn open(ui: &mut Ui, store: &HistoryStore) -> Result<HistoryWindow, String> {
         let screen = ui.screen_rect();
-        let width = (CELL_W * 3.0 + GAP * 4.0 + 14.0) as i32;
-        let height = 540.min(screen.height() - 120);
+        let width = (cell_w() * 3.0 + gap() * 4.0 + theme::px(14.0)) as i32;
+        let height = (theme::px(540.0) as i32).min(screen.height() - 120);
         let rect = Rect::from_xywh(
             screen.left + (screen.width() - width) / 2,
             screen.top + (screen.height() - height) / 2,
@@ -312,7 +312,7 @@ impl HistoryWindow {
 
             Event::Wheel { delta, .. } => {
                 // 위로 굴리면 양수 — 목록은 위로 올라가야 하므로 뒤집는다.
-                self.scroll_by(-delta as f32 * 70.0);
+                self.scroll_by(-delta as f32 * theme::px(70.0));
                 self.redraw(ui, store, fonts);
             }
 
@@ -389,42 +389,42 @@ impl HistoryWindow {
     }
 
     fn scroll_by(&mut self, dy: f32) {
-        let max = (self.content_height - (self.size.1 as f32 - HEADER_H)).max(0.0);
+        let max = (self.content_height - (self.size.1 as f32 - header_h())).max(0.0);
         self.scroll = (self.scroll + dy).clamp(0.0, max);
     }
 
     fn ensure_visible(&mut self) {
         let Some(i) = self.selected else { return };
         let row = (i / self.columns.max(1)) as f32;
-        let top = row * (CELL_H + GAP);
-        let view = self.size.1 as f32 - HEADER_H;
+        let top = row * (cell_h() + gap());
+        let view = self.size.1 as f32 - header_h();
         if top < self.scroll {
             self.scroll = top;
-        } else if top + CELL_H > self.scroll + view {
-            self.scroll = top + CELL_H - view;
+        } else if top + cell_h() > self.scroll + view {
+            self.scroll = top + cell_h() - view;
         }
     }
 
     fn cell_at(&self, x: f32, y: f32, count: usize) -> Option<usize> {
-        if y < HEADER_H {
+        if y < header_h() {
             return None;
         }
-        // 그리는 쪽은 HEADER_H + GAP 에서 첫 줄을 시작한다(redraw 참고).
-        // 여기서 GAP 을 빼먹으면 눌리는 자리가 칸보다 12px 위로 밀려,
+        // 그리는 쪽은 header_h() + gap() 에서 첫 줄을 시작한다(redraw 참고).
+        // 여기서 gap() 을 빼먹으면 눌리는 자리가 칸보다 12px 위로 밀려,
         // 칸 아래쪽을 눌러도 아무 일이 없다.
-        let gy = y - HEADER_H - GAP + self.scroll;
+        let gy = y - header_h() - gap() + self.scroll;
         if gy < 0.0 {
             return None;
         }
-        let col = ((x - GAP) / (CELL_W + GAP)).floor();
-        let row = (gy / (CELL_H + GAP)).floor();
+        let col = ((x - gap()) / (cell_w() + gap())).floor();
+        let row = (gy / (cell_h() + gap())).floor();
         if col < 0.0 || row < 0.0 || col >= self.columns as f32 {
             return None;
         }
         // 칸 사이 틈을 누른 것은 아무것도 아니다.
-        let ix = (x - GAP) % (CELL_W + GAP);
-        let iy = gy % (CELL_H + GAP);
-        if ix > CELL_W || iy > CELL_H {
+        let ix = (x - gap()) % (cell_w() + gap());
+        let iy = gy % (cell_h() + gap());
+        if ix > cell_w() || iy > cell_h() {
             return None;
         }
         let idx = row as usize * self.columns + col as usize;
@@ -433,9 +433,9 @@ impl HistoryWindow {
 
     pub fn redraw(&mut self, ui: &mut Ui, store: &HistoryStore, fonts: &SharedFonts) {
         let (vw, vh) = (self.size.0 as f32, self.size.1 as f32);
-        self.columns = (((vw - GAP) / (CELL_W + GAP)).floor() as usize).max(1);
+        self.columns = (((vw - gap()) / (cell_w() + gap())).floor() as usize).max(1);
         let rows = (store.len() + self.columns - 1) / self.columns.max(1);
-        self.content_height = rows as f32 * (CELL_H + GAP) + GAP;
+        self.content_height = rows as f32 * (cell_h() + gap()) + gap();
 
         // 픽스맵을 잠시 떼어 낸다 — 그리는 동안 `self` 를 통째로 빌려야 해서
         // 표면 빌림과 겹치지 않게 한다.
@@ -448,8 +448,8 @@ impl HistoryWindow {
         pm.fill(theme::bg());
 
         // 머리글
-        w::fill_rect(&mut pm, w::rect(0.0, 0.0, vw, HEADER_H), theme::bg_raised());
-        w::separator(&mut pm, 0.0, vw, HEADER_H - 1.0);
+        w::fill_rect(&mut pm, w::rect(0.0, 0.0, vw, header_h()), theme::bg_raised());
+        w::separator(&mut pm, 0.0, vw, header_h() - 1.0);
         let title = if store.is_empty() {
             "최근 캡처 — 아직 없습니다".to_string()
         } else {
@@ -459,12 +459,12 @@ impl HistoryWindow {
                 store.memory_bytes() as f64 / (1024.0 * 1024.0)
             )
         };
-        fonts.draw_top_left(&mut pm, &title, GAP, 13.0, theme::FONT_SIZE, false, theme::text_dim());
+        fonts.draw_top_left(&mut pm, &title, gap(), theme::px(13.0), theme::font_size(), false, theme::text_dim());
 
         if store.is_empty() {
             let msg = "캡처하면 여기에 쌓입니다. 프로그램을 끄면 목록은 비워집니다.";
-            let tw = fonts.measure(msg, theme::FONT_SIZE, false);
-            fonts.draw_top_left(&mut pm, msg, (vw - tw) / 2.0, vh / 2.0 - 10.0, theme::FONT_SIZE, false, theme::text_faint());
+            let tw = fonts.measure(msg, theme::font_size(), false);
+            fonts.draw_top_left(&mut pm, msg, (vw - tw) / 2.0, vh / 2.0 - theme::px(10.0), theme::font_size(), false, theme::text_faint());
             put_back(ui, self.window, pm);
             return;
         }
@@ -472,12 +472,12 @@ impl HistoryWindow {
         for (i, entry) in store.entries().iter().enumerate() {
             let col = i % self.columns;
             let row = i / self.columns;
-            let x = GAP + col as f32 * (CELL_W + GAP);
-            let y = HEADER_H + GAP + row as f32 * (CELL_H + GAP) - self.scroll;
-            if y + CELL_H < HEADER_H || y > vh {
+            let x = gap() + col as f32 * (cell_w() + gap());
+            let y = header_h() + gap() + row as f32 * (cell_h() + gap()) - self.scroll;
+            if y + cell_h() < header_h() || y > vh {
                 continue; // 보이지 않는 칸은 건너뛴다
             }
-            let cell = w::rect(x, y, CELL_W, CELL_H);
+            let cell = w::rect(x, y, cell_w(), cell_h());
 
             let selected = self.selected == Some(i);
             let hovered = self.hover == Some(i);
@@ -488,20 +488,20 @@ impl HistoryWindow {
             } else {
                 theme::bg_raised()
             };
-            w::fill_rounded(&mut pm, cell, 8.0, bg);
+            w::fill_rounded(&mut pm, cell, theme::px(8.0), bg);
             if selected {
-                w::stroke_rounded(&mut pm, cell, 8.0, theme::accent(), 2.0);
+                w::stroke_rounded(&mut pm, cell, theme::px(8.0), theme::accent(), 2.0);
             }
 
             // 썸네일 — 칸 안에 비율을 지켜 넣는다.
             if let Some((_, thumb)) = self.thumbs.iter().find(|(id, _)| *id == entry.id) {
-                let area_w = CELL_W - 16.0;
-                let area_h = CELL_H - 44.0;
+                let area_w = cell_w() - theme::px(16.0);
+                let area_h = cell_h() - theme::px(44.0);
                 let s = (area_w / thumb.width() as f32).min(area_h / thumb.height() as f32).min(1.0);
                 let dw = (thumb.width() as f32 * s) as u32;
                 let dh = (thumb.height() as f32 * s) as u32;
-                let dx = (x + 8.0 + (area_w - dw as f32) / 2.0) as i32;
-                let dy = (y + 8.0 + (area_h - dh as f32) / 2.0) as i32;
+                let dx = (x + theme::px(8.0) + (area_w - dw as f32) / 2.0) as i32;
+                let dy = (y + theme::px(8.0) + (area_h - dh as f32) / 2.0) as i32;
                 blit_scaled(&mut pm, thumb, dx, dy, dw, dh);
                 w::stroke_rect(
                     &mut pm,
@@ -512,22 +512,20 @@ impl HistoryWindow {
             }
 
             let line = format!("{}  {}×{}", entry.when, entry.width, entry.height);
-            fonts.draw_top_left(&mut pm, &line, x + 10.0, y + CELL_H - 34.0, theme::FONT_SIZE_SMALL, false, theme::text());
-            let sub = fonts.ellipsize(&entry.label, theme::FONT_SIZE_SMALL, false, CELL_W - 20.0);
-            fonts.draw_top_left(&mut pm, &sub, x + 10.0, y + CELL_H - 19.0, theme::FONT_SIZE_SMALL, false, theme::text_faint());
+            fonts.draw_top_left(&mut pm, &line, x + theme::px(10.0), y + cell_h() - theme::px(34.0), theme::font_size_small(), false, theme::text());
+            let sub = fonts.ellipsize(&entry.label, theme::font_size_small(), false, cell_w() - theme::px(20.0));
+            fonts.draw_top_left(&mut pm, &sub, x + theme::px(10.0), y + cell_h() - theme::px(19.0), theme::font_size_small(), false, theme::text_faint());
         }
 
         // 스크롤 막대
-        let view = vh - HEADER_H;
+        let view = vh - header_h();
         if self.content_height > view {
             w::scrollbar(
                 &mut pm,
-                w::rect(vw - 9.0, HEADER_H + 4.0, 5.0, view - 8.0),
+                w::rect(vw - theme::px(9.0), header_h() + theme::px(4.0), theme::px(5.0), view - theme::px(8.0)),
                 self.scroll,
                 view,
-                self.content_height,
-                1.0,
-            );
+                self.content_height);
         }
         put_back(ui, self.window, pm);
     }

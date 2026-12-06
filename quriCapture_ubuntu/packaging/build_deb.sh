@@ -235,10 +235,17 @@ case "$1" in
       update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
     fi
 
-    # 자동 실행은 켜지 않는다. 트레이 상주 프로그램을 설치만으로 띄우면
-    # 전역 단축키를 말없이 가져가게 된다 — 설정 창에서 사용자가 켠다.
+    # 여기서는 자동 실행을 등록하지 않는다. postinst 는 root 로 돌고,
+    # 등록할 자리는 **사용자 홈**(~/.config/autostart)이다. 어느 사용자의
+    # 홈인지 알 수 없고, /etc/xdg/autostart 에 넣으면 그 기계의 모든
+    # 계정에 켜진다 — 패키지 하나 깔았다고 할 일이 아니다.
+    #
+    # 대신 quriCapture 를 처음 띄울 때 본인이 등록한다. 기본값이
+    # 「로그인할 때 자동 실행」이고, 설정 파일이 없던 첫 실행에서 그
+    # 기본값을 실제 .desktop 으로 옮긴다(quri-capture 의 App::new).
     echo "설치했습니다. 'quriCapture' 로 실행하거나 앱 목록에서 엽니다."
-    echo "로그인할 때 자동 실행은 트레이 메뉴의 [설정…]에서 켭니다."
+    echo "처음 실행하면 로그인할 때 자동 실행이 함께 켜집니다."
+    echo "끄려면 트레이 메뉴의 [설정…]에서 체크를 해제합니다."
     ;;
 esac
 
@@ -331,12 +338,34 @@ command -v update-desktop-database >/dev/null 2>&1 &&
     update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
 echo "→ 애플리케이션 메뉴 $APP_DIR"
 
+# 설치만 하고 끝내면 트레이에 아무것도 안 나타난다 — 파일만 놓였을 뿐
+# 프로그램이 떠 있지 않아서다. 다음 로그인부터 뜨도록 등록하고, 지금도
+# 한 번 띄운다. 등록 내용은 손으로 적지 않고 프로그램에게 시킨다
+# (Exec= 에 들어갈 것이 워치독이라는 판단은 autostart.rs 한 곳에 있다).
+echo "→ 로그인할 때 자동 실행"
+printf '   %s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/quriCapture.desktop"
+"$BIN_DIR/quriCapture" --enable-autostart >/dev/null ||
+    echo "   ⚠ 등록하지 못했습니다. 트레이 메뉴의 [설정…]에서 켤 수 있습니다." >&2
+
+echo "→ 지금 띄우기"
+if [ -n "${DISPLAY:-}" ]; then
+    # 이미 떠 있으면 새 실행 파일로 안 바뀐다. 먼저 재운다.
+    "$BIN_DIR/quriCapture" --quit >/dev/null 2>&1 || true
+    sleep 1
+    setsid "$BIN_DIR/quriCapture" >/dev/null 2>&1 < /dev/null &
+    disown 2>/dev/null || true
+    echo "   트레이 아이콘을 확인하세요."
+else
+    echo "   DISPLAY 가 없습니다 — X11 세션에서 'quriCapture' 로 띄우세요."
+fi
+
 echo
 echo "설치했습니다."
 case ":${PATH}:" in
     *":${BIN_DIR}:"*) echo "  실행:  quriCapture" ;;
     *) echo "  실행:  ${BIN_DIR}/quriCapture   (PATH 에 ${BIN_DIR} 를 넣으면 이름만으로 됩니다)" ;;
 esac
+echo "  자동 실행을 끄려면 트레이 메뉴의 [설정…]에서 체크를 해제하세요."
 INSTALL
 chmod 755 "$TAR_ROOT/install.sh"
 
@@ -380,6 +409,7 @@ quriCapture $VERSION ($DISTRO_TAG/$ARCH)
     rm -f ~/.local/bin/{quriCapture,quriEditor,quriWatchdog,qc-capture-test}
     rm -f ~/.local/share/applications/quriCapture.desktop
     rm -f ~/.local/share/icons/hicolor/*/apps/quriCapture.png
+    rm -f ~/.config/autostart/quriCapture.desktop
 
     먼저 'quriCapture --quit' 으로 끝낼 것. 데스크톱에서 빼앗아 온 단축키를
     돌려준 뒤에 나간다.

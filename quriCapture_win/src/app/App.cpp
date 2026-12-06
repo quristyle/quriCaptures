@@ -161,6 +161,10 @@ int App::Run(HINSTANCE instance) {
   LogInit(/*to_console=*/false, LogFilePath(), LogLevel::Info);
   QC_INFO(L"==== quriCapture 시작 ====");
 
+  // 설정 파일이 아직 없으면 이번이 첫 실행이다. Load()는 그 사실을
+  // 돌려주지 않으므로(없으면 기본값을 넣고 true) 먼저 보아 둔다.
+  const bool first_run =
+      GetFileAttributesW(Settings::ConfigPath().c_str()) == INVALID_FILE_ATTRIBUTES;
   settings_.Load();
   EnsureDirectory(settings_.save_directory);
 
@@ -241,6 +245,19 @@ int App::Run(HINSTANCE instance) {
     EnsureWatchdogRunning();
     // 예전 버전이 자동 실행에 캡처 exe를 등록해 두었으면 워치독으로 바꾼다.
     MigrateAutoStartTarget();
+    // 첫 실행이면 「Windows 시작 시 실행」을 켠 채로 시작한다. 트레이에
+    // 상주하는 프로그램이 다음 로그인에 안 뜨면 단축키도 아이콘도 없는
+    // 상태가 되고, 쓰는 사람 눈에는 설치가 안 된 것으로 보인다.
+    // 우분투 판과 같은 판단이다(shared/qc-core 의 Settings 기본값).
+    //
+    // 첫 실행에만 한다. 끈 것을 다음 실행에 되살리면 안 되므로 설정
+    // 파일을 여기서 남긴다 — 그러면 이 길로 두 번 오지 않는다.
+    if (first_run) {
+      if (!IsAutoStartEnabled() && SetAutoStartEnabled(true)) {
+        QC_INFO(L"첫 실행 — 자동 실행을 켰습니다");
+      }
+      settings_.Save();  // 설정 파일을 남겨 이 길을 한 번으로 끝낸다
+    }
   } else {
     QC_INFO(L"{} — 워치독을 띄우지 않습니다", kArgNoWatchdog);
   }

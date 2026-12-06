@@ -6,7 +6,9 @@
 pub mod color;
 pub mod font;
 pub mod pixels;
+pub mod scale;
 pub mod theme;
 pub mod widgets;
 
 pub use font::{FontSet, SharedFonts};
+pub use scale::ui_scale;

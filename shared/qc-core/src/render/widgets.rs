@@ -188,7 +188,6 @@ pub fn button(
     label: &str,
     state: State,
     style: &ButtonStyle,
-    scale: f32,
 ) {
     let base = if style.accent {
         theme::accent()
@@ -215,9 +214,9 @@ pub fn button(
         State::Disabled => theme::shade(base, 0.6),
     };
 
-    fill_rounded(pm, r, theme::RADIUS * scale, bg);
+    fill_rounded(pm, r, theme::radius(), bg);
     if !style.flat && !style.accent && !style.danger {
-        stroke_rounded(pm, r, theme::RADIUS * scale, theme::border(), 1.0);
+        stroke_rounded(pm, r, theme::radius(), theme::border(), 1.0);
     }
 
     let fg = match state {
@@ -225,7 +224,7 @@ pub fn button(
         _ if style.accent || style.danger => theme::text_on_accent(),
         _ => theme::text(),
     };
-    let size = theme::FONT_SIZE * scale;
+    let size = theme::font_size();
     let tw = fonts.measure(label, size, false);
     let m = fonts.metrics(size, false);
     let tx = r.left() + (r.width() - tw) / 2.0;
@@ -240,9 +239,8 @@ pub fn checkbox(
     label: &str,
     checked: bool,
     state: State,
-    scale: f32,
 ) {
-    let box_side = 17.0 * scale;
+    let box_side = theme::px(17.0);
     let by = r.top() + (r.height() - box_side) / 2.0;
     let bx = r.left();
     let brect = rect(bx, by, box_side, box_side);
@@ -250,29 +248,29 @@ pub fn checkbox(
     let enabled = state != State::Disabled;
     if checked {
         let c = if enabled { theme::accent() } else { theme::shade(theme::accent(), 0.5) };
-        fill_rounded(pm, brect, 4.0 * scale, c);
+        fill_rounded(pm, brect, theme::px(4.0), c);
         // 체크 표시
         let (l, t, s) = (bx, by, box_side);
         let col = if enabled { theme::text_on_accent() } else { theme::text_faint() };
-        line(pm, l + s * 0.24, t + s * 0.52, l + s * 0.43, t + s * 0.71, col, 2.0 * scale);
-        line(pm, l + s * 0.43, t + s * 0.71, l + s * 0.77, t + s * 0.30, col, 2.0 * scale);
+        line(pm, l + s * 0.24, t + s * 0.52, l + s * 0.43, t + s * 0.71, col, theme::px(2.0));
+        line(pm, l + s * 0.43, t + s * 0.71, l + s * 0.77, t + s * 0.30, col, theme::px(2.0));
     } else {
         let bg = if state == State::Hover { theme::bg_hover() } else { theme::bg_sunken() };
-        fill_rounded(pm, brect, 4.0 * scale, bg);
+        fill_rounded(pm, brect, theme::px(4.0), bg);
         stroke_rounded(
             pm,
             brect,
-            4.0 * scale,
+            theme::px(4.0),
             if enabled { theme::border_strong() } else { theme::border() },
             1.0,
         );
     }
 
-    let size = theme::FONT_SIZE * scale;
+    let size = theme::font_size();
     let m = fonts.metrics(size, false);
     let ty = r.top() + (r.height() - (m.ascent + m.descent)) / 2.0 + m.ascent;
     let fg = if enabled { theme::text() } else { theme::text_faint() };
-    fonts.draw(pm, label, bx + box_side + 9.0 * scale, ty, size, false, fg);
+    fonts.draw(pm, label, bx + box_side + theme::px(9.0), ty, size, false, fg);
 }
 
 /// 글자 입력 칸. 커서 위치(`caret`)가 `Some`이면 깜빡이지 않는 세로선을 그린다.
@@ -284,20 +282,19 @@ pub fn text_field(
     placeholder: &str,
     focused: bool,
     caret: Option<usize>,
-    scale: f32,
 ) {
-    fill_rounded(pm, r, theme::RADIUS * scale, theme::bg_sunken());
+    fill_rounded(pm, r, theme::radius(), theme::bg_sunken());
     stroke_rounded(
         pm,
         r,
-        theme::RADIUS * scale,
+        theme::radius(),
         if focused { theme::accent() } else { theme::border() },
         if focused { 2.0 } else { 1.0 },
     );
 
-    let size = theme::FONT_SIZE * scale;
+    let size = theme::font_size();
     let m = fonts.metrics(size, false);
-    let pad = 8.0 * scale;
+    let pad = theme::px(8.0);
     let ty = r.top() + (r.height() - (m.ascent + m.descent)) / 2.0 + m.ascent;
     let avail = r.width() - pad * 2.0;
 
@@ -333,9 +330,9 @@ pub fn text_field(
             line(
                 pm,
                 cx,
-                r.top() + 6.0 * scale,
+                r.top() + theme::px(6.0),
                 cx,
-                r.bottom() - 6.0 * scale,
+                r.bottom() - theme::px(6.0),
                 theme::text(),
                 1.5,
             );
@@ -344,11 +341,11 @@ pub fn text_field(
 }
 
 /// 가로 슬라이더. `value`는 0.0~1.0.
-pub fn slider(pm: &mut Pixmap, r: SkRect, value: f32, state: State, scale: f32) {
+pub fn slider(pm: &mut Pixmap, r: SkRect, value: f32, state: State) {
     let t = value.clamp(0.0, 1.0);
-    let track_h = 4.0 * scale;
+    let track_h = theme::px(4.0);
     let ty = r.top() + (r.height() - track_h) / 2.0;
-    let knob_r = 7.0 * scale;
+    let knob_r = theme::px(7.0);
     let usable = r.width() - knob_r * 2.0;
     let kx = r.left() + knob_r + usable * t;
 
@@ -378,7 +375,6 @@ pub fn combo(
     text: &str,
     state: State,
     open: bool,
-    scale: f32,
 ) {
     let bg = match state {
         State::Hover => theme::bg_hover(),
@@ -386,30 +382,30 @@ pub fn combo(
         State::Disabled => theme::shade(theme::bg_raised(), 0.7),
         State::Normal => theme::bg_raised(),
     };
-    fill_rounded(pm, r, theme::RADIUS * scale, bg);
+    fill_rounded(pm, r, theme::radius(), bg);
     stroke_rounded(
         pm,
         r,
-        theme::RADIUS * scale,
+        theme::radius(),
         if open { theme::accent() } else { theme::border() },
         1.0,
     );
 
-    let size = theme::FONT_SIZE * scale;
+    let size = theme::font_size();
     let m = fonts.metrics(size, false);
-    let pad = 9.0 * scale;
+    let pad = theme::px(9.0);
     let ty = r.top() + (r.height() - (m.ascent + m.descent)) / 2.0 + m.ascent;
     let fg = if state == State::Disabled { theme::text_faint() } else { theme::text() };
-    let shown = fonts.ellipsize(text, size, false, r.width() - pad * 2.0 - 16.0 * scale);
+    let shown = fonts.ellipsize(text, size, false, r.width() - pad * 2.0 - theme::px(16.0));
     fonts.draw(pm, &shown, r.left() + pad, ty, size, false, fg);
 
     // 꺾쇠
-    let cx = r.right() - pad - 4.0 * scale;
+    let cx = r.right() - pad - theme::px(4.0);
     let cy = r.top() + r.height() / 2.0;
-    let s = 4.0 * scale;
+    let s = theme::px(4.0);
     let dir = if open { -1.0 } else { 1.0 };
-    line(pm, cx - s, cy - s * 0.5 * dir, cx, cy + s * 0.5 * dir, theme::text_dim(), 1.6 * scale);
-    line(pm, cx, cy + s * 0.5 * dir, cx + s, cy - s * 0.5 * dir, theme::text_dim(), 1.6 * scale);
+    line(pm, cx - s, cy - s * 0.5 * dir, cx, cy + s * 0.5 * dir, theme::text_dim(), theme::px(1.6));
+    line(pm, cx, cy + s * 0.5 * dir, cx + s, cy - s * 0.5 * dir, theme::text_dim(), theme::px(1.6));
 }
 
 /// 구분선.
@@ -418,9 +414,9 @@ pub fn separator(pm: &mut Pixmap, x0: f32, x1: f32, y: f32) {
 }
 
 /// 마우스를 올렸을 때 뜨는 설명. 글자 길이에 맞춰 상자 크기를 잡는다.
-pub fn tooltip(pm: &mut Pixmap, fonts: &FontSet, x: f32, y: f32, text: &str, scale: f32) -> SkRect {
-    let size = theme::FONT_SIZE_SMALL * scale;
-    let pad = 7.0 * scale;
+pub fn tooltip(pm: &mut Pixmap, fonts: &FontSet, x: f32, y: f32, text: &str) -> SkRect {
+    let size = theme::font_size_small();
+    let pad = theme::px(7.0);
     let m = fonts.metrics(size, false);
     let w = fonts.measure(text, size, false) + pad * 2.0;
     let h = m.ascent + m.descent + pad * 1.4;
@@ -430,53 +426,53 @@ pub fn tooltip(pm: &mut Pixmap, fonts: &FontSet, x: f32, y: f32, text: &str, sca
     let y = y.min(pm.height() as f32 - h - 4.0).max(4.0);
     let r = rect(x, y, w, h);
 
-    drop_shadow(pm, r, 5.0 * scale, 5.0);
-    fill_rounded(pm, r, 5.0 * scale, theme::rgb(0x33, 0x36, 0x3B));
-    stroke_rounded(pm, r, 5.0 * scale, theme::border_strong(), 1.0);
+    drop_shadow(pm, r, theme::px(5.0), 5.0);
+    fill_rounded(pm, r, theme::px(5.0), theme::rgb(0x33, 0x36, 0x3B));
+    stroke_rounded(pm, r, theme::px(5.0), theme::border_strong(), 1.0);
     fonts.draw(pm, text, x + pad, y + h / 2.0 - (m.ascent + m.descent) / 2.0 + m.ascent, size, false, theme::text());
     r
 }
 
 /// 색 견본 한 칸.
-pub fn swatch(pm: &mut Pixmap, r: SkRect, color: Color, selected: bool, hover: bool, scale: f32) {
-    let inset = if selected { 2.5 * scale } else { 0.0 };
+pub fn swatch(pm: &mut Pixmap, r: SkRect, color: Color, selected: bool, hover: bool) {
+    let inset = if selected { theme::px(2.5) } else { 0.0 };
     let inner = rect(
         r.left() + inset,
         r.top() + inset,
         r.width() - inset * 2.0,
         r.height() - inset * 2.0,
     );
-    fill_rounded(pm, inner, 4.0 * scale, color);
+    fill_rounded(pm, inner, theme::px(4.0), color);
     // 검정 견본이 어두운 바탕에 묻히지 않게 늘 가는 테두리를 둔다.
-    stroke_rounded(pm, inner, 4.0 * scale, theme::rgba(0xFF, 0xFF, 0xFF, 0x24), 1.0);
+    stroke_rounded(pm, inner, theme::px(4.0), theme::rgba(0xFF, 0xFF, 0xFF, 0x24), 1.0);
     if selected {
-        stroke_rounded(pm, r, 5.5 * scale, theme::text(), 2.0 * scale);
+        stroke_rounded(pm, r, theme::px(5.5), theme::text(), theme::px(2.0));
     } else if hover {
-        stroke_rounded(pm, r, 4.5 * scale, theme::border_strong(), 1.5 * scale);
+        stroke_rounded(pm, r, theme::px(4.5), theme::border_strong(), theme::px(1.5));
     }
 }
 
 /// 점 하나로 굵기를 보여 주는 견본.
-pub fn thickness_swatch(pm: &mut Pixmap, r: SkRect, thickness: f32, selected: bool, hover: bool, scale: f32) {
+pub fn thickness_swatch(pm: &mut Pixmap, r: SkRect, thickness: f32, selected: bool, hover: bool) {
     if selected {
-        fill_rounded(pm, r, 5.0 * scale, theme::bg_active());
+        fill_rounded(pm, r, theme::px(5.0), theme::bg_active());
     } else if hover {
-        fill_rounded(pm, r, 5.0 * scale, theme::bg_hover());
+        fill_rounded(pm, r, theme::px(5.0), theme::bg_hover());
     }
-    let d = (thickness * scale).min(r.height() - 8.0 * scale).max(2.0);
+    let d = theme::px(thickness).min(r.height() - theme::px(8.0)).max(2.0);
     let cx = r.left() + r.width() / 2.0;
     let cy = r.top() + r.height() / 2.0;
     fill_ellipse(pm, rect(cx - d / 2.0, cy - d / 2.0, d, d), theme::text());
 }
 
 /// 세로 스크롤 막대. 격자 목록이 길어졌을 때만 그린다.
-pub fn scrollbar(pm: &mut Pixmap, r: SkRect, offset: f32, visible: f32, total: f32, scale: f32) {
+pub fn scrollbar(pm: &mut Pixmap, r: SkRect, offset: f32, visible: f32, total: f32) {
     if total <= visible || total <= 0.0 {
         return;
     }
     fill_rounded(pm, r, r.width() / 2.0, theme::bg_sunken());
     let frac = (visible / total).clamp(0.05, 1.0);
-    let thumb_h = (r.height() * frac).max(24.0 * scale);
+    let thumb_h = (r.height() * frac).max(theme::px(24.0));
     let max_off = (total - visible).max(1.0);
     let t = (offset / max_off).clamp(0.0, 1.0);
     let ty = r.top() + (r.height() - thumb_h) * t;

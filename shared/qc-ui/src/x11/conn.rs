@@ -276,6 +276,30 @@ impl X11 {
     }
 }
 
+/// X 리소스 DB의 `Xft.dpi`.
+///
+/// 데스크톱이 **글자 크기 배율을 여기에 적어 둔다.** GNOME의 「큰 텍스트」를
+/// 켜면 `text-scaling-factor`와 함께 이 값도 `96 × 배율`로 바뀌고, 화면
+/// 배율(HiDPI)을 올려도 같이 바뀐다. 그래서 둘 중 하나만 봐야 하고, 더
+/// 많은 경우를 덮는 이쪽을 본다(`qc_core::render::scale`).
+///
+/// 리소스 DB는 루트 창의 `RESOURCE_MANAGER` 속성에 `키:\t값` 줄들로 들어
+/// 있다. `xrdb`를 불러도 같은 것을 읽지만, 그 명령이 깔려 있지 않은 환경이
+/// 있어 속성을 직접 본다.
+pub fn xft_dpi(x11: &X11) -> Option<f32> {
+    const RESOURCE_MANAGER: u32 = 23; // 미리 정의된 아톰이라 intern 할 것이 없다
+    let text = x11.get_prop_text(x11.root, RESOURCE_MANAGER)?;
+    for line in text.lines() {
+        // 콜론이 없는 줄(주석·빈 줄)은 건너뛴다. 여기서 `?`로 빠져나가면
+        // 그 줄 하나 때문에 나머지를 못 본다.
+        let Some((key, value)) = line.split_once(':') else { continue };
+        if key.trim() == "Xft.dpi" {
+            return value.trim().parse::<f32>().ok().filter(|d| (48.0..=480.0).contains(d));
+        }
+    }
+    None
+}
+
 /// 지금 커서가 있는 자리. 캡처 대상 모니터를 고를 때 쓴다.
 pub fn pointer_position(x11: &X11) -> (i32, i32) {
     x11.conn

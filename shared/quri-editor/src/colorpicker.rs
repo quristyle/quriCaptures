@@ -29,13 +29,13 @@ use qc_core::qc_debug;
 use qc_ui::{Event, Key, MouseButton, Ui, WindowId, WindowKind, WindowOptions};
 use tiny_skia::{Color, PremultipliedColorU8, Rect as SkRect};
 
-const PAD: f32 = 14.0;
-const SV_W: f32 = 240.0;
-const SV_H: f32 = 150.0;
-const HUE_H: f32 = 16.0;
-const ROW_H: f32 = 30.0;
-const SWATCH: f32 = 18.0;
-const WIN_W: f32 = SV_W + PAD * 2.0;
+fn pad() -> f32 { theme::px(14.0) }
+fn sv_w() -> f32 { theme::px(240.0) }
+fn sv_h() -> f32 { theme::px(150.0) }
+fn hue_h() -> f32 { theme::px(16.0) }
+fn row_h() -> f32 { theme::px(30.0) }
+fn swatch() -> f32 { theme::px(18.0) }
+fn win_w() -> f32 { sv_w() + pad() * 2.0 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hit {
@@ -80,21 +80,22 @@ pub fn run(
     recent: &[Color],
     at: (i32, i32),
 ) -> Option<Color> {
-    let rows = if recent.is_empty() { 0.0 } else { SWATCH + 20.0 };
-    let height = PAD * 2.0 + SV_H + 8.0 + HUE_H + 8.0 + HUE_H + 10.0 + ROW_H + 10.0 + rows + ROW_H;
+    let rows = if recent.is_empty() { 0.0 } else { swatch() + theme::px(20.0) };
+    let height = pad() * 2.0 + sv_h() + theme::px(8.0) + hue_h() + theme::px(8.0) + hue_h()
+        + theme::px(10.0) + row_h() + theme::px(10.0) + rows + row_h();
 
     // 화면 밖으로 넘어가면 반대쪽으로 붙인다.
     let screen = ui.screen_rect();
     let mut x = at.0;
     let mut y = at.1;
-    if x + WIN_W as i32 > screen.right {
-        x = (screen.right - WIN_W as i32 - 8).max(screen.left);
+    if x + win_w() as i32 > screen.right {
+        x = (screen.right - win_w() as i32 - 8).max(screen.left);
     }
     if y + height as i32 > screen.bottom {
         y = (screen.bottom - height as i32 - 8).max(screen.top);
     }
 
-    let rect = Rect::from_xywh(x, y, WIN_W as i32, height as i32);
+    let rect = Rect::from_xywh(x, y, win_w() as i32, height as i32);
     let window = ui
         .create_window(WindowOptions::new(WindowKind::Popup, rect, "quriEditor 색 고르기"))
         .ok()?
@@ -106,7 +107,7 @@ pub fn run(
 
     let mut p = Picker {
         window,
-        size: (WIN_W as u32, height as u32),
+        size: (win_w() as u32, height as u32),
         fonts: fonts.clone(),
         hue,
         sat,
@@ -365,32 +366,32 @@ impl Picker {
     // --- 배치 ---
 
     fn sv_rect(&self) -> SkRect {
-        w::rect(PAD, PAD, SV_W, SV_H)
+        w::rect(pad(), pad(), sv_w(), sv_h())
     }
     fn hue_rect(&self) -> SkRect {
-        w::rect(PAD, PAD + SV_H + 8.0, SV_W, HUE_H)
+        w::rect(pad(), pad() + sv_h() + theme::px(8.0), sv_w(), hue_h())
     }
     fn alpha_rect(&self) -> SkRect {
-        w::rect(PAD, PAD + SV_H + 8.0 + HUE_H + 8.0, SV_W, HUE_H)
+        w::rect(pad(), pad() + sv_h() + theme::px(8.0) + hue_h() + theme::px(8.0), sv_w(), hue_h())
     }
     fn row_y(&self) -> f32 {
-        PAD + SV_H + 8.0 + HUE_H + 8.0 + HUE_H + 10.0
+        pad() + sv_h() + theme::px(8.0) + hue_h() + theme::px(8.0) + hue_h() + theme::px(10.0)
     }
     fn hex_rect(&self) -> SkRect {
-        w::rect(PAD + ROW_H + 8.0, self.row_y(), SV_W - ROW_H * 2.0 - 16.0, ROW_H)
+        w::rect(pad() + row_h() + theme::px(8.0), self.row_y(), sv_w() - row_h() * 2.0 - theme::px(16.0), row_h())
     }
     fn eyedropper_rect(&self) -> SkRect {
-        w::rect(PAD + SV_W - ROW_H, self.row_y(), ROW_H, ROW_H)
+        w::rect(pad() + sv_w() - row_h(), self.row_y(), row_h(), row_h())
     }
     fn recent_rect(&self, i: usize) -> SkRect {
-        let y = self.row_y() + ROW_H + 10.0 + 16.0;
-        w::rect(PAD + i as f32 * (SWATCH + 4.0), y, SWATCH, SWATCH)
+        let y = self.row_y() + row_h() + theme::px(10.0) + theme::px(16.0);
+        w::rect(pad() + i as f32 * (swatch() + theme::px(4.0)), y, swatch(), swatch())
     }
     fn ok_rect(&self) -> SkRect {
-        w::rect(PAD + SV_W - 70.0, self.size.1 as f32 - ROW_H - 8.0, 70.0, ROW_H)
+        w::rect(pad() + sv_w() - 70.0, self.size.1 as f32 - row_h() - 8.0, 70.0, row_h())
     }
     fn cancel_rect(&self) -> SkRect {
-        w::rect(PAD + SV_W - 70.0 - 66.0, self.size.1 as f32 - ROW_H - 8.0, 60.0, ROW_H)
+        w::rect(pad() + sv_w() - 70.0 - 66.0, self.size.1 as f32 - row_h() - 8.0, 60.0, row_h())
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<Hit> {
@@ -459,8 +460,8 @@ impl Picker {
         // 사각형 위의 손잡이 — 밝은 바탕에서도 보이게 흰 테두리 + 검은 테두리.
         let hx = sv.left() + sv.width() * sat;
         let hy = sv.top() + sv.height() * (1.0 - val);
-        w::stroke_ellipse(pm, w::rect(hx - 7.0, hy - 7.0, 14.0, 14.0), theme::rgb(0, 0, 0), 3.0);
-        w::stroke_ellipse(pm, w::rect(hx - 7.0, hy - 7.0, 14.0, 14.0), theme::rgb(0xFF, 0xFF, 0xFF), 1.6);
+        w::stroke_ellipse(pm, w::rect(hx - theme::px(7.0), hy - theme::px(7.0), theme::px(14.0), theme::px(14.0)), theme::rgb(0, 0, 0), 3.0);
+        w::stroke_ellipse(pm, w::rect(hx - theme::px(7.0), hy - theme::px(7.0), theme::px(14.0), theme::px(14.0)), theme::rgb(0xFF, 0xFF, 0xFF), 1.6);
 
         // 색상 띠
         {
@@ -514,9 +515,9 @@ impl Picker {
 
         // 미리보기 + 16진 + 스포이드
         let row_y = row_y_v;
-        let prev = w::rect(PAD, row_y, ROW_H, ROW_H);
+        let prev = w::rect(pad(), row_y, row_h(), row_h());
         color::draw_checker(pm, prev, 5.0);
-        w::fill_rounded(pm, prev, 5.0, current);
+        w::fill_rounded(pm, prev, theme::px(5.0), current);
         w::stroke_rounded(pm, prev, 5.0, theme::rgba(0xFF, 0xFF, 0xFF, 0x59), 1.0);
 
         let hex_r = hex_r_v;
@@ -524,37 +525,37 @@ impl Picker {
             Some(buf) => format!("#{buf}"),
             None => color::to_hex(current),
         };
-        w::text_field(pm, &self.fonts, hex_r, &hex_text, "#RRGGBB", editing.is_some(), None, 1.0);
+        w::text_field(pm, &self.fonts, hex_r, &hex_text, "#RRGGBB", editing.is_some(), None);
 
         let eye = eye_v;
         let eye_hot = hover == Some(Hit::Eyedropper);
-        w::fill_rounded(pm, eye, 5.0, if eye_hot { theme::bg_hover() } else { theme::bg_raised() });
+        w::fill_rounded(pm, eye, theme::px(5.0), if eye_hot { theme::bg_hover() } else { theme::bg_raised() });
         w::stroke_rounded(pm, eye, 5.0, theme::border(), 1.0);
         draw_eyedropper(pm, eye, theme::text());
 
         // 최근 쓴 색
         if !recent.is_empty() {
-            let label_y = row_y + ROW_H + 10.0;
-            self.fonts.draw_top_left(pm, "최근 쓴 색", PAD, label_y, theme::FONT_SIZE_SMALL, false, theme::text_faint());
+            let label_y = row_y + row_h() + theme::px(10.0);
+            self.fonts.draw_top_left(pm, "최근 쓴 색", pad(), label_y, theme::font_size_small(), false, theme::text_faint());
             for (i, c) in recent.iter().enumerate() {
-                let r = w::rect(PAD + i as f32 * (SWATCH + 4.0), label_y + 16.0, SWATCH, SWATCH);
+                let r = w::rect(pad() + i as f32 * (swatch() + theme::px(4.0)), label_y + theme::px(16.0), swatch(), swatch());
                 color::draw_checker(pm, r, 4.0);
-                w::fill_rounded(pm, r, 3.0, *c);
+                w::fill_rounded(pm, r, theme::px(3.0), *c);
                 w::stroke_rounded(pm, r, 3.0, theme::rgba(0xFF, 0xFF, 0xFF, 0x40), 1.0);
                 if hover == Some(Hit::Recent(i)) {
-                    w::stroke_rounded(pm, r, 3.0, theme::text(), 1.6);
+                    w::stroke_rounded(pm, r, theme::px(3.0), theme::text(), 1.6);
                 }
             }
         }
 
         // 확인 / 취소
-        let ok = w::rect(PAD + SV_W - 70.0, vh - ROW_H - 8.0, 70.0, ROW_H);
-        let cancel = w::rect(PAD + SV_W - 70.0 - 66.0, vh - ROW_H - 8.0, 60.0, ROW_H);
+        let ok = w::rect(pad() + sv_w() - 70.0, vh - row_h() - 8.0, 70.0, row_h());
+        let cancel = w::rect(pad() + sv_w() - 70.0 - 66.0, vh - row_h() - 8.0, 60.0, row_h());
         w::button(pm, &self.fonts, cancel, "취소",
-            w::State::from(hover == Some(Hit::Cancel), false, true), &Default::default(), 1.0);
+            w::State::from(hover == Some(Hit::Cancel), false, true), &Default::default());
         w::button(pm, &self.fonts, ok, "확인",
             w::State::from(hover == Some(Hit::Ok), false, true),
-            &w::ButtonStyle { accent: true, ..Default::default() }, 1.0);
+            &w::ButtonStyle { accent: true, ..Default::default() });
 
         surface.present_all();
     }
@@ -562,7 +563,7 @@ impl Picker {
 
 /// 스포이드 아이콘 — 기울어진 관과 끝의 방울.
 fn draw_eyedropper(pm: &mut tiny_skia::Pixmap, box_: SkRect, color: Color) {
-    let inset = 8.0;
+    let inset = theme::px(8.0);
     let l = box_.left() + inset;
     let t = box_.top() + inset;
     let r = box_.right() - inset;

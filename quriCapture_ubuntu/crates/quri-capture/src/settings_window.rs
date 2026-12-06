@@ -65,25 +65,25 @@ struct Control {
 // 줄은 x=168 에서, 체크박스는 x=18 에서 시작하고, 오른쪽 끝도 칸마다
 // 제각각이었기 때문이다. 왼쪽 선 하나와 오른쪽 선 하나로 모은다.
 //
-//   PAD ─ 라벨 ─┬─ 칸 ──────────────────────────┬─ PAD
+//   pad() ─ 라벨 ─┬─ 칸 ──────────────────────────┬─ pad()
 //               │  CONTENT_X              오른쪽 끝
 //               ├─ 반 칸 ─┬─ 반 칸 ─┤   ← 체크박스 두 줄
 //
 // 반 칸 너비가 짧은 입력칸(형식·단축키·단추)의 너비이기도 해서, 세로로
 // 선이 두 개만 생긴다.
-const WIDTH: i32 = 640;
-const HEIGHT: i32 = 860;
-const PAD: f32 = 22.0;
-const LABEL_W: f32 = 108.0;
-const ROW: f32 = 32.0;
-const GAP: f32 = 8.0;
+fn width() -> i32 { theme::px(640.0) as i32 }
+fn height() -> i32 { theme::px(860.0) as i32 }
+fn pad() -> f32 { theme::px(22.0) }
+fn label_w() -> f32 { theme::px(108.0) }
+fn row() -> f32 { theme::px(32.0) }
+fn gap() -> f32 { theme::px(8.0) }
 /// 줄과 줄 사이.
-const ROW_GAP: f32 = 10.0;
+fn row_gap() -> f32 { theme::px(10.0) }
 /// 체크박스 한 줄의 높이와 사이.
-const CHECK_H: f32 = 26.0;
-const CHECK_GAP: f32 = 4.0;
+fn check_h() -> f32 { theme::px(26.0) }
+fn check_gap() -> f32 { theme::px(4.0) }
 /// 묶음과 묶음 사이.
-const SECTION_GAP: f32 = 20.0;
+fn section_gap() -> f32 { theme::px(20.0) }
 
 pub struct SettingsWindow {
     window: WindowId,
@@ -110,11 +110,11 @@ pub struct SettingsWindow {
 impl SettingsWindow {
     pub fn open(ui: &mut Ui, settings: &Settings) -> Result<SettingsWindow, String> {
         let screen = ui.screen_rect();
-        let h = HEIGHT.min(screen.height() - 80);
+        let h = height().min(screen.height() - 80);
         let rect = Rect::from_xywh(
-            screen.left + (screen.width() - WIDTH) / 2,
+            screen.left + (screen.width() - width()) / 2,
             screen.top + (screen.height() - h) / 2,
-            WIDTH,
+            width(),
             h,
         );
         let window = ui
@@ -126,7 +126,7 @@ impl SettingsWindow {
         draft.autostart = autostart::is_enabled();
 
         Ok(SettingsWindow {
-            size: (WIDTH as u32, h as u32),
+            size: (width() as u32, h as u32),
             window,
             original: draft.clone(),
             draft,
@@ -203,7 +203,7 @@ impl SettingsWindow {
             Event::Wheel { delta, .. } => {
                 let view = self.size.1 as f32;
                 let max = (self.content_h - view).max(0.0);
-                self.scroll = (self.scroll - delta as f32 * 60.0).clamp(0.0, max);
+                self.scroll = (self.scroll - delta as f32 * theme::px(60.0)).clamp(0.0, max);
                 self.redraw(ui, fonts);
             }
 
@@ -397,7 +397,7 @@ impl SettingsWindow {
             Id::Quality => {
                 // 슬라이더는 누른 자리로 값을 잡는다.
                 if let Some(c) = self.controls.iter().find(|c| c.id == Id::Quality) {
-                    let t = ((click_x - c.rect.left() - 7.0) / (c.rect.width() - 14.0)).clamp(0.0, 1.0);
+                    let t = ((click_x - c.rect.left() - theme::px(7.0)) / (c.rect.width() - theme::px(14.0))).clamp(0.0, 1.0);
                     self.draft.jpeg_quality = (1.0 + t * 99.0).round() as u32;
                 }
             }
@@ -492,53 +492,53 @@ impl SettingsWindow {
         };
         pm.fill(theme::bg());
 
-        let mut y = PAD - self.scroll;
-        let fx = PAD + LABEL_W;          // 칸이 시작하는 선
-        let fw = vw - fx - PAD;          // 칸 하나가 끝까지 쓰는 너비
-        let half = (fw - GAP) / 2.0;     // 반 칸 — 체크박스 두 줄과 짧은 입력칸
+        let mut y = pad() - self.scroll;
+        let fx = pad() + label_w();          // 칸이 시작하는 선
+        let fw = vw - fx - pad();          // 칸 하나가 끝까지 쓰는 너비
+        let half = (fw - gap()) / 2.0;     // 반 칸 — 체크박스 두 줄과 짧은 입력칸
 
         // --- 저장 ---
         y = self.section(&mut pm, fonts, "저장", y, vw);
 
         self.label(&mut pm, fonts, "저장 폴더", y);
-        let browse_w = if dialogs::available() { 88.0 } else { 0.0 };
-        let open_w = 64.0;
-        let tf_w = fw - browse_w - open_w - GAP * 2.0;
-        self.field(&mut pm, fonts, Id::SaveDir, w::rect(fx, y, tf_w, ROW),
+        let browse_w = if dialogs::available() { theme::px(88.0) } else { 0.0 };
+        let open_w = theme::px(64.0);
+        let tf_w = fw - browse_w - open_w - gap() * 2.0;
+        self.field(&mut pm, fonts, Id::SaveDir, w::rect(fx, y, tf_w, row()),
             &self.draft.save_directory.clone(),
             &paths::shrink_tilde(&paths::default_save_dir()));
         if browse_w > 0.0 {
-            self.button(&mut pm, fonts, Id::BrowseDir, w::rect(fx + tf_w + GAP, y, browse_w, ROW), "찾아보기…", false);
+            self.button(&mut pm, fonts, Id::BrowseDir, w::rect(fx + tf_w + gap(), y, browse_w, row()), "찾아보기…", false);
         }
         self.button(&mut pm, fonts, Id::OpenDir,
-            w::rect(fx + tf_w + browse_w + GAP * 2.0, y, open_w, ROW), "열기", false);
-        y += ROW + ROW_GAP;
+            w::rect(fx + tf_w + browse_w + gap() * 2.0, y, open_w, row()), "열기", false);
+        y += row() + row_gap();
 
         self.label(&mut pm, fonts, "파일 이름", y);
-        self.field(&mut pm, fonts, Id::Template, w::rect(fx, y, fw, ROW),
+        self.field(&mut pm, fonts, Id::Template, w::rect(fx, y, fw, row()),
             &self.draft.filename_template.clone(), "quriCapture_{date}_{time}");
-        y += ROW + 3.0;
+        y += row() + theme::px(3.0);
         self.hint(&mut pm, fonts, fx, y, "{date} {time} {datetime} {seq} {width} {height}");
-        y += 18.0 + ROW_GAP;
+        y += theme::px(18.0) + row_gap();
 
         self.label(&mut pm, fonts, "형식", y);
-        let combo_w = 150.0;
-        self.combo(&mut pm, fonts, Id::FormatCombo, w::rect(fx, y, combo_w, ROW), self.draft.format.label());
+        let combo_w = theme::px(150.0);
+        self.combo(&mut pm, fonts, Id::FormatCombo, w::rect(fx, y, combo_w, row()), self.draft.format.label());
         if self.draft.format == ImageFormat::Jpeg {
-            let sx = fx + combo_w + GAP * 2.0;
-            let sw = fw - combo_w - GAP * 2.0 - 56.0;
-            self.slider(&mut pm, Id::Quality, w::rect(sx, y, sw, ROW),
+            let sx = fx + combo_w + gap() * 2.0;
+            let sw = fw - combo_w - gap() * 2.0 - theme::px(56.0);
+            self.slider(&mut pm, Id::Quality, w::rect(sx, y, sw, row()),
                 (self.draft.jpeg_quality as f32 - 1.0) / 99.0);
             fonts.draw_top_left(&mut pm, &format!("품질 {}", self.draft.jpeg_quality),
-                sx + sw + GAP, y + 9.0, theme::FONT_SIZE, false, theme::text_dim());
+                sx + sw + gap(), y + theme::px(9.0), theme::font_size(), false, theme::text_dim());
         } else {
             // 전에는 이것을 hint 로 그렸다. 작고 흐려서 한 줄에 같이 있는
             // 설명이 아니라 어딘가에서 떨어져 나온 글자처럼 보였다.
             fonts.draw_top_left(&mut pm,
                 if self.draft.format.keeps_alpha() { "투명도를 그대로 둡니다" } else { "투명한 자리는 흰색이 됩니다" },
-                fx + combo_w + GAP * 2.0, y + 9.0, theme::FONT_SIZE, false, theme::text_dim());
+                fx + combo_w + gap() * 2.0, y + theme::px(9.0), theme::font_size(), false, theme::text_dim());
         }
-        y += ROW + SECTION_GAP;
+        y += row() + section_gap();
 
         // --- 캡처 동작 ---
         //
@@ -546,20 +546,20 @@ impl SettingsWindow {
         // 달린 줄과 시작점이 둘로 갈려서 창이 어수선해 보인다.
         y = self.section(&mut pm, fonts, "캡처 동작", y, vw);
         let check = |s: &mut Self, pm: &mut tiny_skia::Pixmap, id: Id, label: &str, on: bool, col: usize, row: f32, enabled: bool| {
-            let x = fx + col as f32 * (half + GAP);
-            s.checkbox(pm, fonts, id, w::rect(x, row, half, CHECK_H), label, on, enabled);
+            let x = fx + col as f32 * (half + gap());
+            s.checkbox(pm, fonts, id, w::rect(x, row, half, check_h()), label, on, enabled);
         };
         check(self, &mut pm, Id::CopyClipboard, "클립보드로 복사", self.draft.copy_to_clipboard, 0, y, true);
         check(self, &mut pm, Id::SaveFile, "파일로 저장", self.draft.save_to_file, 1, y, true);
-        y += CHECK_H + CHECK_GAP;
+        y += check_h() + check_gap();
         check(self, &mut pm, Id::IncludeCursor, "커서 포함", self.draft.include_cursor, 0, y, true);
         check(self, &mut pm, Id::ShowMagnifier, "선택 중 돋보기", self.draft.show_magnifier, 1, y, true);
-        y += CHECK_H + CHECK_GAP;
+        y += check_h() + check_gap();
         check(self, &mut pm, Id::OpenEditor, "캡처 후 편집 창 열기", self.draft.open_editor, 0, y, true);
         check(self, &mut pm, Id::PinCapture, "캡처를 화면에 고정", self.draft.pin_capture, 1, y, true);
-        y += CHECK_H + CHECK_GAP;
+        y += check_h() + check_gap();
         check(self, &mut pm, Id::ShowBorder, "캡처한 영역에 테두리 표시", self.draft.show_capture_border, 0, y, true);
-        y += CHECK_H + SECTION_GAP;
+        y += check_h() + section_gap();
 
         // --- 알림 ---
         y = self.section(&mut pm, fonts, "알림", y, vw);
@@ -567,16 +567,16 @@ impl SettingsWindow {
         let notify_enabled = !self.draft.mute_notifications;
         check(self, &mut pm, Id::NotifyCapture, "캡처 후 알림 표시", self.draft.notify_on_capture, 0, y, notify_enabled);
         check(self, &mut pm, Id::MuteAll, "모든 알림 끄기", self.draft.mute_notifications, 1, y, true);
-        y += CHECK_H + 2.0;
+        y += check_h() + theme::px(2.0);
         self.hint(&mut pm, fonts, fx, y,
             "모두 끄면 실패·경고 알림까지 막습니다. 막은 알림도 로그에는 남습니다.");
-        y += 18.0 + SECTION_GAP;
+        y += theme::px(18.0) + section_gap();
 
         // --- 단축키 ---
         y = self.section(&mut pm, fonts, "전역 단축키", y, vw);
         // 네 줄 오른쪽이 통째로 비어 있었다. 거기에 「그 밖의 단축키
         // 설정」 둘을 넣는다 — 창이 한 화면에 들어가 스크롤이 없어진다.
-        let col1 = fx + half + GAP;
+        let col1 = fx + half + gap();
         let hk_top = y;
         for (id, name) in [
             (Id::HotkeyRegion, "영역 선택"),
@@ -593,61 +593,61 @@ impl SettingsWindow {
             } else {
                 "사용 안 함".to_string()
             };
-            self.hotkey_field(&mut pm, fonts, id, w::rect(fx, y, half, ROW), &text);
-            y += ROW + 6.0;
+            self.hotkey_field(&mut pm, fonts, id, w::rect(fx, y, half, row()), &text);
+            y += row() + theme::px(6.0);
         }
         self.button(&mut pm, fonts, Id::RecommendHotkeys,
-            w::rect(col1, hk_top, half, ROW), "추천 기본값 (Super+Shift)", false);
+            w::rect(col1, hk_top, half, row()), "추천 기본값 (Super+Shift)", false);
         self.checkbox(&mut pm, fonts, Id::GrabDesktop,
-            w::rect(col1, hk_top + ROW + 9.0, half, CHECK_H),
+            w::rect(col1, hk_top + row() + theme::px(9.0), half, check_h()),
             "데스크톱 단축키도 가로채기", self.draft.grab_desktop_hotkeys, desktop_keys::gsettings_available());
         let grab_hint = if desktop_keys::gsettings_available() {
             "켜면 GNOME에서 가져오고, 끄면 돌려줍니다."
         } else {
             "gsettings가 없어 할 일이 없습니다."
         };
-        self.hint(&mut pm, fonts, col1 + 26.0, hk_top + ROW + CHECK_H + 11.0, grab_hint);
-        y += SECTION_GAP - 6.0;
+        self.hint(&mut pm, fonts, col1 + theme::px(26.0), hk_top + row() + check_h() + theme::px(11.0), grab_hint);
+        y += section_gap() - theme::px(6.0);
 
         // --- 일반 ---
         //
         // 자동 실행은 캡처 동작이 아니다. 「캡처할 때 무엇을 하나」 묶음에
         // 끼어 있어서 찾는 사람이 엉뚱한 데를 보게 됐다.
         y = self.section(&mut pm, fonts, "일반", y, vw);
-        self.checkbox(&mut pm, fonts, Id::Autostart, w::rect(fx, y, fw, CHECK_H),
+        self.checkbox(&mut pm, fonts, Id::Autostart, w::rect(fx, y, fw, check_h()),
             "로그인할 때 자동 실행", self.draft.autostart, true);
-        y += CHECK_H + ROW_GAP;
+        y += check_h() + row_gap();
 
         self.label(&mut pm, fonts, "설정 파일", y);
         let cfg = Settings::config_path();
         fonts.draw_top_left(&mut pm, &format!(
             "{}{}", paths::shrink_tilde(&cfg),
             if Settings::is_portable() { "  (포터블 모드)" } else { "" }
-        ), fx, y - self.scroll + 10.0, theme::FONT_SIZE_SMALL, false, theme::text_dim());
-        self.button(&mut pm, fonts, Id::OpenConfigFile, w::rect(col1, y, half, ROW), "설정 파일 열기", false);
-        y += ROW + PAD;
+        ), fx, y - self.scroll + theme::px(10.0), theme::font_size_small(), false, theme::text_dim());
+        self.button(&mut pm, fonts, Id::OpenConfigFile, w::rect(col1, y, half, row()), "설정 파일 열기", false);
+        y += row() + pad();
 
-        self.content_h = y + self.scroll + 60.0;
+        self.content_h = y + self.scroll + theme::px(60.0);
 
         // --- 아래 고정 줄 (확인 / 취소) ---
-        let bar_h = 56.0;
+        let bar_h = theme::px(56.0);
         let bar_y = vh - bar_h;
         w::fill_rect(&mut pm, w::rect(0.0, bar_y, vw, bar_h), theme::bg_raised());
         w::separator(&mut pm, 0.0, vw, bar_y);
         if !self.note.is_empty() {
-            let shown = fonts.ellipsize(&self.note, theme::FONT_SIZE_SMALL, false, vw - 230.0);
-            fonts.draw_top_left(&mut pm, &shown, PAD, bar_y + 20.0, theme::FONT_SIZE_SMALL, false, theme::text_dim());
+            let shown = fonts.ellipsize(&self.note, theme::font_size_small(), false, vw - theme::px(230.0));
+            fonts.draw_top_left(&mut pm, &shown, pad(), bar_y + theme::px(20.0), theme::font_size_small(), false, theme::text_dim());
         }
         // 아래 줄 컨트롤은 스크롤을 타지 않는다. hit()이 scroll을 더하므로
         // 등록할 때 빼 둔다.
-        let ok_r = w::rect(vw - PAD - 96.0, bar_y + 12.0, 96.0, 32.0);
-        let cancel_r = w::rect(vw - PAD - 96.0 - GAP - 80.0, bar_y + 12.0, 80.0, 32.0);
+        let ok_r = w::rect(vw - pad() - theme::px(96.0), bar_y + theme::px(12.0), theme::px(96.0), theme::px(32.0));
+        let cancel_r = w::rect(vw - pad() - theme::px(96.0) - gap() - theme::px(80.0), bar_y + theme::px(12.0), theme::px(80.0), theme::px(32.0));
         self.fixed_button(&mut pm, fonts, Id::Cancel, cancel_r, "취소", false);
         self.fixed_button(&mut pm, fonts, Id::Ok, ok_r, "확인", true);
 
         // 스크롤 막대
         if self.content_h > vh {
-            w::scrollbar(&mut pm, w::rect(vw - 8.0, 4.0, 5.0, bar_y - 8.0), self.scroll, bar_y, self.content_h, 1.0);
+            w::scrollbar(&mut pm, w::rect(vw - theme::px(8.0), theme::px(4.0), theme::px(5.0), bar_y - theme::px(8.0)), self.scroll, bar_y, self.content_h);
         }
 
         if let Some(s) = ui.surface(self.window) {
@@ -659,17 +659,17 @@ impl SettingsWindow {
     // --- 그리기 도우미 ---
 
     fn section(&mut self, pm: &mut tiny_skia::Pixmap, fonts: &SharedFonts, title: &str, y: f32, vw: f32) -> f32 {
-        fonts.draw_top_left(pm, title, PAD, y, theme::FONT_SIZE, true, theme::accent());
-        w::separator(pm, PAD, vw - PAD, y + 21.0);
-        y + 30.0
+        fonts.draw_top_left(pm, title, pad(), y, theme::font_size(), true, theme::accent());
+        w::separator(pm, pad(), vw - pad(), y + theme::px(21.0));
+        y + theme::px(30.0)
     }
 
     fn label(&self, pm: &mut tiny_skia::Pixmap, fonts: &SharedFonts, text: &str, y: f32) {
-        fonts.draw_top_left(pm, text, PAD, y + 8.0, theme::FONT_SIZE, false, theme::text_dim());
+        fonts.draw_top_left(pm, text, pad(), y + theme::px(8.0), theme::font_size(), false, theme::text_dim());
     }
 
     fn hint(&self, pm: &mut tiny_skia::Pixmap, fonts: &SharedFonts, x: f32, y: f32, text: &str) {
-        fonts.draw_top_left(pm, text, x, y, theme::FONT_SIZE_SMALL, false, theme::text_faint());
+        fonts.draw_top_left(pm, text, x, y, theme::font_size_small(), false, theme::text_faint());
     }
 
     fn state_of(&self, id: Id, enabled: bool) -> w::State {
@@ -680,49 +680,49 @@ impl SettingsWindow {
         self.controls.push(Control { id, rect: r });
         let draw_r = w::rect(r.left(), r.top() - self.scroll, r.width(), r.height());
         w::button(pm, fonts, draw_r, label, self.state_of(id, true),
-            &w::ButtonStyle { accent, ..Default::default() }, 1.0);
+            &w::ButtonStyle { accent, ..Default::default() });
     }
 
     /// 아래 고정 줄용 — 스크롤을 타지 않는다.
     fn fixed_button(&mut self, pm: &mut tiny_skia::Pixmap, fonts: &SharedFonts, id: Id, r: SkRect, label: &str, accent: bool) {
         self.controls.push(Control { id, rect: w::rect(r.left(), r.top() + self.scroll, r.width(), r.height()) });
         w::button(pm, fonts, r, label, self.state_of(id, true),
-            &w::ButtonStyle { accent, ..Default::default() }, 1.0);
+            &w::ButtonStyle { accent, ..Default::default() });
     }
 
     fn checkbox(&mut self, pm: &mut tiny_skia::Pixmap, fonts: &SharedFonts, id: Id, r: SkRect, label: &str, on: bool, enabled: bool) {
         self.controls.push(Control { id, rect: r });
         let draw_r = w::rect(r.left(), r.top() - self.scroll, r.width(), r.height());
-        w::checkbox(pm, fonts, draw_r, label, on, self.state_of(id, enabled), 1.0);
+        w::checkbox(pm, fonts, draw_r, label, on, self.state_of(id, enabled));
     }
 
     fn field(&mut self, pm: &mut tiny_skia::Pixmap, fonts: &SharedFonts, id: Id, r: SkRect, text: &str, placeholder: &str) {
         self.controls.push(Control { id, rect: r });
         let draw_r = w::rect(r.left(), r.top() - self.scroll, r.width(), r.height());
         let focused = self.focus == Some(id);
-        w::text_field(pm, fonts, draw_r, text, placeholder, focused, focused.then_some(self.caret), 1.0);
+        w::text_field(pm, fonts, draw_r, text, placeholder, focused, focused.then_some(self.caret));
     }
 
     fn hotkey_field(&mut self, pm: &mut tiny_skia::Pixmap, fonts: &SharedFonts, id: Id, r: SkRect, text: &str) {
         self.controls.push(Control { id, rect: r });
         let draw_r = w::rect(r.left(), r.top() - self.scroll, r.width(), r.height());
         let capturing = self.capturing == Some(id);
-        w::text_field(pm, fonts, draw_r, text, "", capturing, None, 1.0);
+        w::text_field(pm, fonts, draw_r, text, "", capturing, None);
         if !capturing && self.hover == Some(id) {
-            w::stroke_rounded(pm, draw_r, theme::RADIUS, theme::border_strong(), 1.0);
+            w::stroke_rounded(pm, draw_r, theme::radius(), theme::border_strong(), 1.0);
         }
     }
 
     fn combo(&mut self, pm: &mut tiny_skia::Pixmap, fonts: &SharedFonts, id: Id, r: SkRect, text: &str) {
         self.controls.push(Control { id, rect: r });
         let draw_r = w::rect(r.left(), r.top() - self.scroll, r.width(), r.height());
-        w::combo(pm, fonts, draw_r, text, self.state_of(id, true), self.format_open, 1.0);
+        w::combo(pm, fonts, draw_r, text, self.state_of(id, true), self.format_open);
     }
 
     fn slider(&mut self, pm: &mut tiny_skia::Pixmap, id: Id, r: SkRect, value: f32) {
         self.controls.push(Control { id, rect: r });
         let draw_r = w::rect(r.left(), r.top() - self.scroll, r.width(), r.height());
-        w::slider(pm, draw_r, value, self.state_of(id, true), 1.0);
+        w::slider(pm, draw_r, value, self.state_of(id, true));
     }
 
     /// 취소하고 닫을 때 바뀐 것이 있었는지. 로그에 적는다.

@@ -17,7 +17,7 @@ pub mod surface;
 pub mod window;
 
 pub use clipboard::Clipboard;
-pub use conn::{convert, pointer_position, PixelLayout, SharedX11, X11};
+pub use conn::{convert, pointer_position, xft_dpi, PixelLayout, SharedX11, X11};
 pub use keyboard::Keyboard;
 pub use surface::Surface;
 pub use window::{WindowKind as X11WindowKind, WindowOptions as X11WindowOptions};

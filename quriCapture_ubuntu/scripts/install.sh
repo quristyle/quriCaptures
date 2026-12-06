@@ -83,6 +83,37 @@ if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "${APP_DIR}" >/dev/null 2>&1 || true
 fi
 
+# 자동 실행 등록과 지금 띄우기.
+#
+# 설치만 하고 끝내면 **트레이에 아무것도 안 나타난다.** 파일만 놓였을 뿐
+# 프로그램은 떠 있지 않기 때문인데, 쓰는 사람 눈에는 "설치가 안 됐다"로
+# 보인다. 실제로 그 보고가 왔다. 그래서 설치의 마지막은 둘이다 —
+# 다음 로그인부터 뜨도록 등록하고, 지금도 한 번 띄운다.
+#
+# 등록 내용은 손으로 적지 않고 프로그램에게 시킨다(`--enable-autostart`).
+# `.desktop`에 들어갈 Exec= 는 캡처 본체가 아니라 **워치독**이어야 하는데,
+# 그 판단이 shared/qc-core/src/app/autostart.rs 한 곳에만 있어야 어긋나지
+# 않는다.
+echo "→ 로그인할 때 자동 실행"
+if "${BIN_DIR}/quriCapture" --enable-autostart >/dev/null; then
+    printf '   %s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/quriCapture.desktop"
+else
+    echo "   ⚠ 등록하지 못했습니다. 트레이 메뉴의 [설정…]에서 켤 수 있습니다." >&2
+fi
+
+echo "→ 지금 띄우기"
+if [ -n "${DISPLAY:-}" ]; then
+    # 이미 떠 있으면 새로 뜨지 않고 설정 창만 올라온다(main.rs 머리말).
+    # 그래서 재설치할 때는 먼저 재워야 새 실행 파일로 바뀐다.
+    "${BIN_DIR}/quriCapture" --quit >/dev/null 2>&1 || true
+    sleep 1
+    setsid "${BIN_DIR}/quriCapture" >/dev/null 2>&1 < /dev/null &
+    disown 2>/dev/null || true
+    echo "   트레이 아이콘을 확인하세요."
+else
+    echo "   DISPLAY가 없습니다 — X11 세션에서 'quriCapture'로 띄우세요."
+fi
+
 echo
 echo "설치했습니다."
 case ":${PATH}:" in
@@ -93,4 +124,4 @@ case ":${PATH}:" in
         echo "  지금 실행하려면:  ${BIN_DIR}/quriCapture"
         ;;
 esac
-echo "  로그인할 때 자동 실행은 트레이 메뉴의 [설정…]에서 켜세요."
+echo "  자동 실행을 끄려면 트레이 메뉴의 [설정…]에서 체크를 해제하세요."

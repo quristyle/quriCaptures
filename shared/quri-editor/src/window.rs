@@ -19,26 +19,46 @@ use crate::document::{Document, Point, Shape, ShapeKind};
 
 pub const MAX_TABS: usize = 8;
 
-const TABBAR_H: f32 = 30.0;
-const TOOLBAR_H: f32 = 46.0;
-const STATUS_H: f32 = 24.0;
+fn tabbar_h() -> f32 { theme::px(30.0) }
+fn toolbar_h() -> f32 { theme::px(46.0) }
+fn status_h() -> f32 { theme::px(24.0) }
 /// 스크롤바 두께와 가장자리 여백.
-const SB_THICK: f32 = 10.0;
-const SB_PAD: f32 = 3.0;
+fn sb_thick() -> f32 { theme::px(10.0) }
+fn sb_pad() -> f32 { theme::px(3.0) }
 /// 손잡이 최소 길이. 아주 많이 확대하면 손잡이가 점이 되어 잡을 수 없다.
-const SB_MIN_THUMB: f32 = 28.0;
+fn sb_min_thumb() -> f32 { theme::px(28.0) }
 // Windows 판과 같은 치수 (kButtonSize / kButtonGap / kSwatchSize).
-const BTN: f32 = 30.0;
-const BTN_GAP: f32 = 3.0;
-const SWATCH: f32 = 22.0;
-const SEP: f32 = 8.0;
-const EDGE_PAD: f32 = 8.0;
-const SLIDER_TRACK_MAX: f32 = 78.0;
-const SLIDER_TRACK_MIN: f32 = 56.0;
-const SLIDER_VALUE_W: f32 = 26.0;
-const SLIDER_KNOB: f32 = 6.0;
-const THICKNESS_TRACK: f32 = 78.0;
-const ALPHA_TRACK: f32 = 58.0;
+fn btn() -> f32 { theme::px(30.0) }
+fn btn_gap() -> f32 { theme::px(3.0) }
+fn swatch() -> f32 { theme::px(22.0) }
+fn sep() -> f32 { theme::px(8.0) }
+fn edge_pad() -> f32 { theme::px(8.0) }
+fn slider_track_max() -> f32 { theme::px(78.0) }
+fn slider_track_min() -> f32 { theme::px(56.0) }
+fn slider_value_w() -> f32 { theme::px(26.0) }
+fn slider_knob() -> f32 { theme::px(6.0) }
+fn thickness_track() -> f32 { theme::px(78.0) }
+fn alpha_track() -> f32 { theme::px(58.0) }
+
+/// 툴바가 겹치지 않고 들어가는 최소 너비.
+///
+/// 접을 수 있는 것(슬라이더 둘)은 빼고, 자리를 꼭 차지하는 것만 더한다 —
+/// 도구 · 회전/되돌리기 · 색 견본 · 굵기 점 · 오른쪽 묶음.
+fn toolbar_min_width() -> f32 {
+    let tools = (TOOLS.len() + 1) as f32 * (btn() + btn_gap()); // +1 은 번호 고르개
+    let history = sep() + 4.0 * (btn() + btn_gap());
+    let swatches = sep() + 9.0 * (swatch() + btn_gap()); // 색 여덟 + 팔레트 단추
+    let dot = sep() + btn() + btn_gap();
+    // 굵기 슬라이더는 접히면 굵기를 연속으로 줄 길이 사라진다. 가장 짧은
+    // 길이만큼은 자리를 잡아 둔다. 다듬기 슬라이더는 접혀도 된다 —
+    // 한 번 맞춰 두고 거의 건드리지 않는 값이다.
+    let thickness = sep() + slider_track_min() + slider_value_w() + btn_gap();
+    let right = 4.0 * (btn() + btn_gap());
+    // 여유 한 칸. 창 관리자가 요청한 너비에서 몇 픽셀을 떼어 가는 일이
+    // 있는데, 딱 맞게 잡아 두면 그 몇 픽셀 때문에 굵기 슬라이더가 접힌다.
+    let slack = sep();
+    (edge_pad() * 2.0 + tools + history + swatches + dot + thickness + right + slack).ceil()
+}
 
 /// 사용자가 고르는 도구.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -257,7 +277,12 @@ pub struct EditorWindow {
 impl EditorWindow {
     pub fn new(ui: &mut Ui, fonts: SharedFonts, settings: &Settings) -> Result<EditorWindow, String> {
         let screen = ui.screen_rect();
-        let width = (screen.width() as f32 * 0.72) as i32;
+        // 화면의 72%로 열되, **툴바가 들어갈 만큼**은 확보한다. 데스크톱
+        // 글꼴이 크면 단추도 같이 커져서 72%로는 모자랄 수 있고, 그러면
+        // 오른쪽 묶음(복사·저장·닫기)이 색 견본 위에 겹쳐 그려진다.
+        let width = ((screen.width() as f32 * 0.72) as i32)
+            .max(toolbar_min_width() as i32)
+            .min(screen.width());
         let height = (screen.height() as f32 * 0.78) as i32;
         let rect = Rect::from_xywh(
             screen.left + (screen.width() - width) / 2,
@@ -357,12 +382,12 @@ impl EditorWindow {
             0,
             top as i32,
             self.size.0 as i32,
-            (self.size.1 as f32 - STATUS_H) as i32,
+            (self.size.1 as f32 - status_h()) as i32,
         )
     }
 
     fn top_offset(&self) -> f32 {
-        if self.tabs.len() > 1 { TABBAR_H + TOOLBAR_H } else { TOOLBAR_H }
+        if self.tabs.len() > 1 { tabbar_h() + toolbar_h() } else { toolbar_h() }
     }
 
     fn canvas_size(&self) -> (f32, f32) {
@@ -854,7 +879,7 @@ fn clamp_axis(pos: f32, len: f32, view: f32) -> f32 {
 
 /// 트랙 안에서 손잡이가 차지하는 (시작, 길이).
 fn thumb_span(track: f32, content: f32, view: f32, pos: f32) -> (f32, f32) {
-    let len = (track * (view / content).clamp(0.0, 1.0)).max(SB_MIN_THUMB).min(track);
+    let len = (track * (view / content).clamp(0.0, 1.0)).max(sb_min_thumb()).min(track);
     let scrollable = (content - view).max(1.0);
     let t = ((-pos) / scrollable).clamp(0.0, 1.0);
     ((track - len) * t, len)
@@ -898,22 +923,22 @@ impl EditorWindow {
         let (l, t) = (area.left as f32, area.top as f32);
         // 서로 겹치지 않게 모서리를 비워 둔다.
         let (need_h, need_v) = (cw > vw + 0.5, ch > vh + 0.5);
-        let corner_h = if need_v { SB_THICK + SB_PAD } else { 0.0 };
-        let corner_v = if need_h { SB_THICK + SB_PAD } else { 0.0 };
+        let corner_h = if need_v { sb_thick() + sb_pad() } else { 0.0 };
+        let corner_v = if need_h { sb_thick() + sb_pad() } else { 0.0 };
         let hz = need_h.then(|| {
             w::rect(
-                l + SB_PAD,
-                t + vh - SB_THICK - SB_PAD,
-                (vw - SB_PAD * 2.0 - corner_h).max(1.0),
-                SB_THICK,
+                l + sb_pad(),
+                t + vh - sb_thick() - sb_pad(),
+                (vw - sb_pad() * 2.0 - corner_h).max(1.0),
+                sb_thick(),
             )
         });
         let vt = need_v.then(|| {
             w::rect(
-                l + vw - SB_THICK - SB_PAD,
-                t + SB_PAD,
-                SB_THICK,
-                (vh - SB_PAD * 2.0 - corner_v).max(1.0),
+                l + vw - sb_thick() - sb_pad(),
+                t + sb_pad(),
+                sb_thick(),
+                (vh - sb_pad() * 2.0 - corner_v).max(1.0),
             )
         });
         (hz, vt)
@@ -1560,7 +1585,7 @@ impl EditorWindow {
         let mut y = 0.0;
         if self.tabs.len() > 1 {
             self.draw_tabbar(&mut pm, vw);
-            y += TABBAR_H;
+            y += tabbar_h();
         }
         self.draw_toolbar(&mut pm, y, vw);
 
@@ -1595,7 +1620,7 @@ impl EditorWindow {
                 if let Some(h) = self.hots.iter().find(|h| h.item == item) {
                     if !h.tip.is_empty() {
                         let tip = h.tip.clone();
-                        w::tooltip(&mut pm, &self.fonts, h.rect.left(), h.rect.bottom() + 6.0, &tip, 1.0);
+                        w::tooltip(&mut pm, &self.fonts, h.rect.left(), h.rect.bottom() + theme::px(6.0), &tip);
                     }
                 }
             }
@@ -1608,14 +1633,14 @@ impl EditorWindow {
     }
 
     fn draw_tabbar(&mut self, pm: &mut tiny_skia::Pixmap, vw: f32) {
-        w::fill_rect(pm, w::rect(0.0, 0.0, vw, TABBAR_H), theme::bg_sunken());
+        w::fill_rect(pm, w::rect(0.0, 0.0, vw, tabbar_h()), theme::bg_sunken());
         let count = self.tabs.len().max(1);
-        let tab_w = ((vw - 8.0) / count as f32).min(220.0).max(90.0);
-        let close_w = 20.0;
+        let tab_w = ((vw - theme::px(8.0)) / count as f32).min(theme::px(220.0)).max(theme::px(90.0));
+        let close_w = theme::px(20.0);
 
         for i in 0..self.tabs.len() {
             let x = 4.0 + i as f32 * (tab_w + 2.0);
-            let r = w::rect(x, 3.0, tab_w, TABBAR_H - 4.0);
+            let r = w::rect(x, theme::px(3.0), tab_w, tabbar_h() - theme::px(4.0));
             let active = i == self.active;
             let hovered = self.hover == Some(Item::Tab(i));
             let bg = if active {
@@ -1625,22 +1650,22 @@ impl EditorWindow {
             } else {
                 theme::rgba(0, 0, 0, 0)
             };
-            w::fill_rounded(pm, r, 6.0, bg);
+            w::fill_rounded(pm, r, theme::px(6.0), bg);
             if active {
-                w::fill_rect(pm, w::rect(x + 6.0, TABBAR_H - 3.0, tab_w - 12.0, 2.0), theme::accent());
+                w::fill_rect(pm, w::rect(x + 6.0, tabbar_h() - 3.0, tab_w - 12.0, 2.0), theme::accent());
             }
 
             // 편집한 탭은 제목 앞에 •
             let dirty = self.tabs[i].doc.dirty();
             let title = format!("{}{}", if dirty { "• " } else { "" }, self.tabs[i].title);
-            let shown = self.fonts.ellipsize(&title, theme::FONT_SIZE_SMALL, false, tab_w - close_w - 16.0);
+            let shown = self.fonts.ellipsize(&title, theme::font_size_small(), false, tab_w - close_w - theme::px(16.0));
             let fg = if active { theme::text() } else { theme::text_dim() };
-            self.fonts.draw_top_left(pm, &shown, x + 8.0, 8.0, theme::FONT_SIZE_SMALL, false, fg);
+            self.fonts.draw_top_left(pm, &shown, x + theme::px(8.0), theme::px(8.0), theme::font_size_small(), false, fg);
 
             // 닫기 ×
-            let cr = w::rect(x + tab_w - close_w - 4.0, 7.0, close_w, close_w);
+            let cr = w::rect(x + tab_w - close_w - theme::px(4.0), theme::px(7.0), close_w, close_w);
             if self.hover == Some(Item::TabClose(i)) {
-                w::fill_rounded(pm, cr, 4.0, theme::bg_active());
+                w::fill_rounded(pm, cr, theme::px(4.0), theme::bg_active());
             }
             let cx = cr.left() + cr.width() / 2.0;
             let cy = cr.top() + cr.height() / 2.0;
@@ -1660,31 +1685,31 @@ impl EditorWindow {
     ///                                                      … 오른쪽 끝 → [복사][저장][다른이름][닫기]
     /// ```
     fn draw_toolbar(&mut self, pm: &mut tiny_skia::Pixmap, top: f32, vw: f32) {
-        w::fill_rect(pm, w::rect(0.0, top, vw, TOOLBAR_H), theme::toolbar_back());
-        w::separator(pm, 0.0, vw, top + TOOLBAR_H - 1.0);
+        w::fill_rect(pm, w::rect(0.0, top, vw, toolbar_h()), theme::toolbar_back());
+        w::separator(pm, 0.0, vw, top + toolbar_h() - 1.0);
 
-        let by = top + (TOOLBAR_H - BTN) / 2.0;
-        let sy = top + (TOOLBAR_H - SWATCH) / 2.0;
-        let mut x = EDGE_PAD;
+        let by = top + (toolbar_h() - btn()) / 2.0;
+        let sy = top + (toolbar_h() - swatch()) / 2.0;
+        let mut x = edge_pad();
 
         // 1) 도구. 번호 고르개는 번호 도구 바로 옆에 둔다 — 떨어뜨려 놓으면
         //    둘이 한 쌍인 줄 모른다.
         for tool in TOOLS {
-            let r = w::rect(x, by, BTN, BTN);
+            let r = w::rect(x, by, btn(), btn());
             self.icon_button(pm, r, tool.icon(), Item::Tool(tool), self.tool == tool, true,
                 format!("{}  {}", tool.label(), tool.accel()));
-            x += BTN + BTN_GAP;
+            x += btn() + btn_gap();
 
             if tool == Tool::Number {
-                let nr = w::rect(x, by, BTN, BTN);
+                let nr = w::rect(x, by, btn(), btn());
                 self.icon_button(pm, nr, Icon::NumberValue(self.next_number), Item::NumberValue,
                     false, true, "다음에 찍을 번호 (눌러서 10씩)".into());
-                x += BTN + BTN_GAP;
+                x += btn() + btn_gap();
             }
         }
 
         // 2) 회전 · 되돌리기
-        x += SEP;
+        x += sep();
         let can_undo = self.tab().map(|t| t.doc.can_undo()).unwrap_or(false);
         let can_redo = self.tab().map(|t| t.doc.can_redo()).unwrap_or(false);
         for (item, icon, tip, enabled) in [
@@ -1693,22 +1718,29 @@ impl EditorWindow {
             (Item::Undo, Icon::Undo, "되돌리기  Ctrl+Z", can_undo),
             (Item::Redo, Icon::Redo, "다시하기  Ctrl+Y", can_redo),
         ] {
-            let r = w::rect(x, by, BTN, BTN);
+            let r = w::rect(x, by, btn(), btn());
             self.icon_button(pm, r, icon, item, false, enabled, tip.into());
-            x += BTN + BTN_GAP;
+            x += btn() + btn_gap();
         }
 
         // 3) 색 견본 — 상자는 공통으로 그리고 안쪽만 자기 색으로 칠한다.
         //    칸은 **오른쪽 클릭으로 바꿀 수 있다.** 여덟 색 고정으로는
         //    캡처 안의 색을 맞출 수 없어서 열어 두었다.
-        x += SEP;
+        x += sep();
+        // 오른쪽 묶음이 붙는 자리. 창이 좁으면 견본을 여기까지만 그린다 —
+        // 그냥 그리면 복사·저장·닫기 단추 **밑에 깔려** 눌러도 안 먹는다.
+        let right_edge =
+            vw - edge_pad() - 4.0 * (btn() + btn_gap()) - sep();
         let palette = self.palette.clone();
         for (i, c) in palette.iter().enumerate() {
-            let r = w::rect(x, sy, SWATCH, SWATCH);
+            if x + swatch() > right_edge {
+                break;
+            }
+            let r = w::rect(x, sy, swatch(), swatch());
             let active = qc_core::render::color::same(self.color, *c);
             self.button_background(pm, r, active, self.hover == Some(Item::Swatch(i)));
-            let inner = w::rect(r.left() + 3.0, r.top() + 3.0, r.width() - 6.0, r.height() - 6.0);
-            w::fill_rounded(pm, inner, 3.0, *c);
+            let inner = w::rect(r.left() + theme::px(3.0), r.top() + theme::px(3.0), r.width() - theme::px(6.0), r.height() - theme::px(6.0));
+            w::fill_rounded(pm, inner, theme::px(3.0), *c);
             w::stroke_rounded(pm, inner, 3.0, theme::rgba(0xFF, 0xFF, 0xFF, 0x59), 1.0);
             self.hots.push(Hot {
                 item: Item::Swatch(i),
@@ -1717,19 +1749,21 @@ impl EditorWindow {
                     qc_core::render::color::to_hex(*c), i + 1),
                 enabled: true,
             });
-            x += SWATCH + BTN_GAP;
+            x += swatch() + btn_gap();
         }
 
-        // 팔레트 단추 — 지금 색을 선택기로 고른다.
+        // 팔레트 단추 — 지금 색을 선택기로 고른다. 견본은 접어도 이것은
+        // 남긴다. 지금 색을 바꿀 길이 아예 없어지면 곤란하다.
         {
-            let r = w::rect(x, sy, SWATCH, SWATCH);
+            x = x.min(right_edge - swatch());
+            let r = w::rect(x, sy, swatch(), swatch());
             let in_palette = palette.iter().any(|c| qc_core::render::color::same(self.color, *c));
             self.button_background(pm, r, !in_palette, self.hover == Some(Item::PaletteOpen));
-            let inner = w::rect(r.left() + 3.0, r.top() + 3.0, r.width() - 6.0, r.height() - 6.0);
-            w::fill_rounded(pm, inner, 3.0, self.color);
+            let inner = w::rect(r.left() + theme::px(3.0), r.top() + theme::px(3.0), r.width() - theme::px(6.0), r.height() - theme::px(6.0));
+            w::fill_rounded(pm, inner, theme::px(3.0), self.color);
             w::stroke_rounded(pm, inner, 3.0, theme::rgba(0xFF, 0xFF, 0xFF, 0x59), 1.0);
             // 오른쪽 아래에 작은 꺾쇠로 "열린다"는 표시.
-            let (bx, byy) = (r.right() - 4.0, r.bottom() - 4.0);
+            let (bx, byy) = (r.right() - theme::px(4.0), r.bottom() - theme::px(4.0));
             w::line(pm, bx - 5.0, byy - 1.0, bx - 1.0, byy - 1.0, theme::rgb(0xFF, 0xFF, 0xFF), 1.4);
             w::line(pm, bx - 1.0, byy - 5.0, bx - 1.0, byy - 1.0, theme::rgb(0xFF, 0xFF, 0xFF), 1.4);
             self.hots.push(Hot {
@@ -1738,16 +1772,16 @@ impl EditorWindow {
                 tip: "색 고르기 (스포이드로 화면에서 뽑을 수 있습니다)".into(),
                 enabled: true,
             });
-            x += SWATCH + BTN_GAP;
+            x += swatch() + btn_gap();
         }
 
         // 4) 굵기 — 점은 지금 굵기를 그대로 보여 주고(눌러서 흔한 값으로
         //    돈다), 슬라이더로 1~48을 연속으로 준다. 전에는 다섯 값만 있었다.
-        x += SEP;
+        x += sep();
         {
-            let r = w::rect(x, by, BTN, BTN);
+            let r = w::rect(x, by, btn(), btn());
             self.button_background(pm, r, false, self.hover == Some(Item::ThicknessDot));
-            let rad = (self.thickness * 0.5 + 1.0).min(BTN / 2.0 - 3.0);
+            let rad = (self.thickness * 0.5 + 1.0).min(btn() / 2.0 - 3.0);
             let (ccx, ccy) = (r.left() + r.width() / 2.0, r.top() + r.height() / 2.0);
             w::fill_ellipse(pm, w::rect(ccx - rad, ccy - rad, rad * 2.0, rad * 2.0), theme::toolbar_icon());
             self.hots.push(Hot {
@@ -1756,7 +1790,7 @@ impl EditorWindow {
                 tip: format!("굵기 {:.0}px  ·  눌러서 자주 쓰는 값으로  ·  [ ] 키로 한 칸씩", self.thickness),
                 enabled: true,
             });
-            x += BTN + BTN_GAP;
+            x += btn() + btn_gap();
         }
 
         // 5) 오른쪽 묶음은 끝에서부터 역순으로 붙인다.
@@ -1766,22 +1800,22 @@ impl EditorWindow {
             (Item::Save, Icon::Save, "설정한 폴더에 저장  Ctrl+S", true),
             (Item::Copy, Icon::Copy, "클립보드로 복사  Ctrl+C", true),
         ];
-        let right_group = vw - EDGE_PAD - right_items.len() as f32 * (BTN + BTN_GAP);
-        let mut rx = vw - EDGE_PAD - BTN;
+        let right_group = vw - edge_pad() - right_items.len() as f32 * (btn() + btn_gap());
+        let mut rx = vw - edge_pad() - btn();
         for (item, icon, tip, enabled) in right_items {
-            let r = w::rect(rx, by, BTN, BTN);
+            let r = w::rect(rx, by, btn(), btn());
             self.icon_button(pm, r, icon, item, false, enabled, tip.into());
-            rx -= BTN + BTN_GAP;
+            rx -= btn() + btn_gap();
         }
 
         // 5) 굵기 슬라이더 + 6) 다듬기 슬라이더. 둘 다 오른쪽 묶음 앞까지만
         //    쓰고, 자리가 모자라면 뒤쪽부터 접는다 — 버튼을 밀어내는 것보다 낫다.
         let thickness_track = {
-            let avail = right_group - x - SLIDER_VALUE_W - BTN_GAP - SEP;
-            let track = THICKNESS_TRACK.min(avail);
-            if track >= SLIDER_TRACK_MIN {
-                self.draw_thickness_slider(pm, w::rect(x, by, track, BTN));
-                x += track + SLIDER_VALUE_W + BTN_GAP;
+            let avail = right_group - x - slider_value_w() - btn_gap() - sep();
+            let track = thickness_track().min(avail);
+            if track >= slider_track_min() {
+                self.draw_thickness_slider(pm, w::rect(x, by, track, btn()));
+                x += track + slider_value_w() + btn_gap();
                 track
             } else {
                 0.0
@@ -1791,12 +1825,12 @@ impl EditorWindow {
 
         // 5b) 투명도 슬라이더.
         {
-            let avail = right_group - x - SLIDER_VALUE_W - 10.0 - SEP;
-            let track = ALPHA_TRACK.min(avail);
-            if track >= SLIDER_TRACK_MIN {
-                x += SEP;
-                self.draw_alpha_slider(pm, w::rect(x, by, track, BTN));
-                x += track + SLIDER_VALUE_W + 10.0;
+            let avail = right_group - x - slider_value_w() - 10.0 - sep();
+            let track = alpha_track().min(avail);
+            if track >= slider_track_min() {
+                x += sep();
+                self.draw_alpha_slider(pm, w::rect(x, by, track, btn()));
+                x += track + slider_value_w() + 10.0;
             }
         }
 
@@ -1807,11 +1841,11 @@ impl EditorWindow {
         // 사라지기 때문이다. 그래서 늘 두고, 지금 아무 데도 먹지 않을 때만
         // 흐리게 그린다. 창이 좁으면 홈을 줄이고, 그래도 안 들어가면 접는다
         // — 버튼을 밀어내는 것보다 낫다.
-        let avail = right_group - (x + SEP) - SLIDER_VALUE_W - BTN_GAP;
-        let track = SLIDER_TRACK_MAX.min(avail);
-        if track >= SLIDER_TRACK_MIN {
-            x += SEP;
-            self.draw_smoothing_slider(pm, w::rect(x, by, track, BTN));
+        let avail = right_group - (x + sep()) - slider_value_w() - btn_gap();
+        let track = slider_track_max().min(avail);
+        if track >= slider_track_min() {
+            x += sep();
+            self.draw_smoothing_slider(pm, w::rect(x, by, track, btn()));
         }
     }
 
@@ -1822,8 +1856,8 @@ impl EditorWindow {
         let t = (self.thickness - MIN_THICKNESS) / (MAX_THICKNESS - MIN_THICKNESS);
 
         let cy = r.top() + r.height() / 2.0;
-        let x0 = r.left() + SLIDER_KNOB;
-        let x1 = r.right() - SLIDER_KNOB;
+        let x0 = r.left() + slider_knob();
+        let x1 = r.right() - slider_knob();
         let span = (x1 - x0).max(1.0);
         let knob_x = x0 + span * t.clamp(0.0, 1.0);
 
@@ -1832,16 +1866,16 @@ impl EditorWindow {
         if knob_x > x0 + 0.5 {
             w::fill_rounded(pm, w::rect(x0, cy - th / 2.0, knob_x - x0, th), th, theme::toolbar_accent());
         }
-        let kr = SLIDER_KNOB;
+        let kr = slider_knob();
         let knob = if hovered { theme::toolbar_accent() } else { theme::toolbar_icon() };
         w::fill_ellipse(pm, w::rect(knob_x - kr, cy - kr, kr * 2.0, kr * 2.0), knob);
         w::stroke_ellipse(pm, w::rect(knob_x - kr, cy - kr, kr * 2.0, kr * 2.0), theme::toolbar_back(), 1.5);
 
         let text = format!("{:.0}", self.thickness);
         let fg = if hovered { theme::toolbar_icon() } else { theme::toolbar_icon_dim() };
-        let m = self.fonts.metrics(theme::FONT_SIZE_SMALL, false);
-        self.fonts.draw(pm, &text, r.right() + 5.0,
-            cy - (m.ascent + m.descent) / 2.0 + m.ascent, theme::FONT_SIZE_SMALL, false, fg);
+        let m = self.fonts.metrics(theme::font_size_small(), false);
+        self.fonts.draw(pm, &text, r.right() + theme::px(5.0),
+            cy - (m.ascent + m.descent) / 2.0 + m.ascent, theme::font_size_small(), false, fg);
 
         self.hots.push(Hot {
             item: Item::ThicknessSlider,
@@ -1860,8 +1894,8 @@ impl EditorWindow {
         let a = self.color.alpha().clamp(0.0, 1.0);
 
         let cy = r.top() + r.height() / 2.0;
-        let x0 = r.left() + SLIDER_KNOB;
-        let x1 = r.right() - SLIDER_KNOB;
+        let x0 = r.left() + slider_knob();
+        let x1 = r.right() - slider_knob();
         let span = (x1 - x0).max(1.0);
         let knob_x = x0 + span * a;
 
@@ -1875,16 +1909,16 @@ impl EditorWindow {
         }
         w::stroke_rect(pm, track, theme::rgba(0xFF, 0xFF, 0xFF, 0x30), 1.0);
 
-        let kr = SLIDER_KNOB;
+        let kr = slider_knob();
         let knob = if hovered { theme::toolbar_accent() } else { theme::toolbar_icon() };
         w::fill_ellipse(pm, w::rect(knob_x - kr, cy - kr, kr * 2.0, kr * 2.0), knob);
         w::stroke_ellipse(pm, w::rect(knob_x - kr, cy - kr, kr * 2.0, kr * 2.0), theme::toolbar_back(), 1.5);
 
         let text = format!("{}%", (a * 100.0).round() as i32);
         let fg = if hovered { theme::toolbar_icon() } else { theme::toolbar_icon_dim() };
-        let m = self.fonts.metrics(theme::FONT_SIZE_SMALL, false);
-        self.fonts.draw(pm, &text, r.right() + 5.0,
-            cy - (m.ascent + m.descent) / 2.0 + m.ascent, theme::FONT_SIZE_SMALL, false, fg);
+        let m = self.fonts.metrics(theme::font_size_small(), false);
+        self.fonts.draw(pm, &text, r.right() + theme::px(5.0),
+            cy - (m.ascent + m.descent) / 2.0 + m.ascent, theme::font_size_small(), false, fg);
 
         self.hots.push(Hot {
             item: Item::AlphaSlider,
@@ -1896,7 +1930,7 @@ impl EditorWindow {
 
     fn drag_alpha(&mut self, x: f32) {
         let Some(h) = self.hots.iter().find(|h| h.item == Item::AlphaSlider) else { return };
-        let t = ((x - h.rect.left() - SLIDER_KNOB) / (h.rect.width() - SLIDER_KNOB * 2.0)).clamp(0.0, 1.0);
+        let t = ((x - h.rect.left() - slider_knob()) / (h.rect.width() - slider_knob() * 2.0)).clamp(0.0, 1.0);
         self.set_alpha((t * 255.0).round() as u8);
     }
 
@@ -1915,7 +1949,7 @@ impl EditorWindow {
     fn drag_thickness(&mut self, x: f32) {
         use qc_core::app::settings::{MAX_THICKNESS, MIN_THICKNESS};
         let Some(h) = self.hots.iter().find(|h| h.item == Item::ThicknessSlider) else { return };
-        let t = ((x - h.rect.left() - SLIDER_KNOB) / (h.rect.width() - SLIDER_KNOB * 2.0)).clamp(0.0, 1.0);
+        let t = ((x - h.rect.left() - slider_knob()) / (h.rect.width() - slider_knob() * 2.0)).clamp(0.0, 1.0);
         self.set_thickness(MIN_THICKNESS + t * (MAX_THICKNESS - MIN_THICKNESS));
     }
 
@@ -1925,8 +1959,8 @@ impl EditorWindow {
             .hots
             .iter()
             .find(|h| h.item == item)
-            .map(|h| (h.rect.left(), h.rect.bottom() + 4.0))
-            .unwrap_or((40.0, TOOLBAR_H));
+            .map(|h| (h.rect.left(), h.rect.bottom() + theme::px(4.0)))
+            .unwrap_or((40.0, toolbar_h()));
         ui.window_to_screen(self.window, local.0 as i32, local.1 as i32)
     }
 
@@ -1948,8 +1982,8 @@ impl EditorWindow {
 
         let cy = r.top() + r.height() / 2.0;
         // 손잡이가 양 끝에서 홈 밖으로 나가지 않도록 안쪽으로 물려 둔다.
-        let x0 = r.left() + SLIDER_KNOB;
-        let x1 = r.right() - SLIDER_KNOB;
+        let x0 = r.left() + slider_knob();
+        let x1 = r.right() - slider_knob();
         let span = (x1 - x0).max(1.0);
         let knob_x = x0 + span * self.smoothing.clamp(0.0, 1.0);
 
@@ -1966,7 +2000,7 @@ impl EditorWindow {
         } else {
             theme::toolbar_icon_dim()
         };
-        let kr = SLIDER_KNOB;
+        let kr = slider_knob();
         w::fill_ellipse(pm, w::rect(knob_x - kr, cy - kr, kr * 2.0, kr * 2.0), knob);
         w::stroke_ellipse(pm, w::rect(knob_x - kr, cy - kr, kr * 2.0, kr * 2.0), theme::toolbar_back(), 1.5);
 
@@ -1974,9 +2008,9 @@ impl EditorWindow {
         // 끌기 시작할 때 값이 끝으로 튄다.
         let text = format!("{}", (self.smoothing * 100.0).round() as i32);
         let fg = if hovered { theme::toolbar_icon() } else { theme::toolbar_icon_dim() };
-        let m = self.fonts.metrics(theme::FONT_SIZE_SMALL, false);
-        self.fonts.draw(pm, &text, r.right() + 3.0,
-            cy - (m.ascent + m.descent) / 2.0 + m.ascent, theme::FONT_SIZE_SMALL, false, fg);
+        let m = self.fonts.metrics(theme::font_size_small(), false);
+        self.fonts.draw(pm, &text, r.right() + theme::px(3.0),
+            cy - (m.ascent + m.descent) / 2.0 + m.ascent, theme::font_size_small(), false, fg);
 
         self.hots.push(Hot {
             item: Item::Smoothing,
@@ -1991,10 +2025,10 @@ impl EditorWindow {
     /// 두 경우 모두 같은 색이다(고른 것을 흰 글씨로 뒤집지 않는다).
     fn button_background(&self, pm: &mut tiny_skia::Pixmap, r: SkRect, active: bool, hovered: bool) {
         if active {
-            w::fill_rounded(pm, r, 5.0, theme::toolbar_active());
-            w::stroke_rounded(pm, r, 5.0, theme::toolbar_accent(), 1.2);
+            w::fill_rounded(pm, r, theme::px(5.0), theme::toolbar_active());
+            w::stroke_rounded(pm, r, theme::px(5.0), theme::toolbar_accent(), 1.2);
         } else if hovered {
-            w::fill_rounded(pm, r, 5.0, theme::toolbar_hover());
+            w::fill_rounded(pm, r, theme::px(5.0), theme::toolbar_hover());
         }
     }
 
@@ -2013,13 +2047,13 @@ impl EditorWindow {
         self.button_background(pm, r, active, hovered);
         // 할 수 없는 것(되돌릴 게 없는 Undo 등)은 흐리게. Windows 판과 같다.
         let color = if enabled { theme::toolbar_icon() } else { theme::toolbar_icon_dim() };
-        icons::draw(pm, &self.fonts, icon, r, color, 1.0);
+        icons::draw(pm, &self.fonts, icon, r, color, theme::ui_scale());
         self.hots.push(Hot { item, rect: r, tip, enabled });
     }
 
     fn draw_status(&mut self, pm: &mut tiny_skia::Pixmap, vh: f32, vw: f32) {
-        let y = vh - STATUS_H;
-        w::fill_rect(pm, w::rect(0.0, y, vw, STATUS_H), theme::bg_raised());
+        let y = vh - status_h();
+        w::fill_rect(pm, w::rect(0.0, y, vw, status_h()), theme::bg_raised());
         w::separator(pm, 0.0, vw, y);
 
         let left = if self.editing_text.is_some() {
@@ -2027,7 +2061,7 @@ impl EditorWindow {
         } else {
             self.status.clone()
         };
-        self.fonts.draw_top_left(pm, &left, 10.0, y + 4.0, theme::FONT_SIZE_SMALL, false, theme::text_dim());
+        self.fonts.draw_top_left(pm, &left, theme::px(10.0), y + theme::px(4.0), theme::font_size_small(), false, theme::text_dim());
 
         if let Some(t) = self.tab() {
             let (iw, ih) = t.canvas.visible_size(&t.doc);
@@ -2038,10 +2072,10 @@ impl EditorWindow {
                 t.doc.shapes().len(),
                 if t.doc.dirty() { "   •편집함" } else { "" }
             );
-            let tw = self.fonts.measure(&right, theme::FONT_SIZE_SMALL, false);
+            let tw = self.fonts.measure(&right, theme::font_size_small(), false);
             self.fonts.draw_top_left(
                 pm, &right, vw - tw - 10.0, y + 4.0,
-                theme::FONT_SIZE_SMALL, false, theme::text_faint(),
+                theme::font_size_small(), false, theme::text_faint(),
             );
         }
     }
@@ -2050,7 +2084,7 @@ impl EditorWindow {
 
 #[cfg(test)]
 mod scroll_tests {
-    use super::{clamp_axis, thumb_span, SB_MIN_THUMB};
+    use super::{clamp_axis, thumb_span, sb_min_thumb};
 
     #[test]
     fn 들어가면_가운데로() {
@@ -2080,6 +2114,6 @@ mod scroll_tests {
     fn 아무리_확대해도_잡을_수_있다() {
         // 100배로 확대하면 비율대로는 손잡이가 2px 이 된다.
         let (_, len) = thumb_span(200.0, 40000.0, 400.0, 0.0);
-        assert!(len >= SB_MIN_THUMB, "손잡이가 너무 작다: {len}");
+        assert!(len >= sb_min_thumb(), "손잡이가 너무 작다: {len}");
     }
 }

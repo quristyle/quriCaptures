@@ -66,6 +66,22 @@ quriCaptures/
 캡처 본체는 합치지 않았다. WGC·DXGI·트레이·전역 단축키는 진짜로 OS마다
 다른 일이라 공유해서 얻을 것이 적다.
 
+## 글자 크기는 데스크톱을 따라간다
+
+창 안의 모든 것을 CPU에서 직접 그리므로(tiny-skia), 툴킷이 알아서 해 주는
+일을 아무도 해 주지 않는다. 그래서 글자가 데스크톱보다 눈에 띄게 작게
+나왔다. 원인이 둘이었다.
+
+1. 데스크톱 글꼴 크기(GNOME 기본 11pt)를 아예 보지 않고 13을 박아 두었다.
+2. 그 13이 **em 크기가 아니었다.** `ab_glyph`의 `PxScale`은 em이 아니라
+   줄 상자 높이를 받는다. 그 비가 1.45인 Noto Sans CJK에서는 13을 줘도
+   9px짜리 글자가 그려진다.
+
+[`render::scale`](shared/qc-core/src/render/scale.rs)이 뜰 때 한 번 배율을
+정하고, 글자·여백·창 크기가 모두 거기에 곱해져 나온다. 보는 것은
+`Xft.dpi`와 데스크톱 글꼴의 포인트 크기다. 데스크톱 설정을 못 읽는
+자리에서는 `QC_UI_SCALE=1.3` 처럼 손으로 못 박을 수 있다.
+
 ## 배포
 
 `v*` 태그를 푸시하면 [release.yml](.github/workflows/release.yml)이 설치 파일을
@@ -82,6 +98,13 @@ git tag v1.2.0 && git push origin v1.2.0
 | `quricapture_1.2.0_ubuntu24_amd64.deb` | Ubuntu 24.04 x64 — `sudo apt install ./파일.deb` |
 | `quriCapture-1.2.0-ubuntu24-amd64.tar.gz` | sudo 없이 홈에만 — 풀고 `./install.sh` |
 | `SHA256SUMS.txt` | |
+
+`install.sh`(저장소의 `quriCapture_ubuntu/scripts/`, tar.gz 안의 것 모두)는
+파일을 놓고 끝내지 않는다. **로그인할 때 자동 실행을 켜고 그 자리에서 띄운다**
+— 트레이에 상주하는 프로그램이라 띄워 두지 않으면 설치해도 아무것도 보이지
+않는다. `.deb` 는 root 로 설치되어 어느 사용자의 홈인지 알 수 없으므로 대신
+**처음 실행할 때** 본인이 등록한다(기본값이 켬이다). 끄는 자리는 트레이
+메뉴의 [설정…] 하나다.
 
 리눅스 패키지는 [quriCapture_ubuntu/packaging/build_deb.sh](quriCapture_ubuntu/packaging/build_deb.sh)가
 만든다. 손으로 확인하려면 `cargo build --release` 뒤에 버전을 주고 부르면 된다.

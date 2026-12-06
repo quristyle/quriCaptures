@@ -192,7 +192,7 @@ impl Canvas {
             dim_outside(target, area, r);
             w::stroke_rect(target, r, theme::selection_border(), 1.5);
             let label = format!("{} × {}", c.width(), c.height());
-            let tw = fonts.measure(&label, theme::FONT_SIZE, false);
+            let tw = fonts.measure(&label, theme::font_size(), false);
             w::fill_rounded(
                 target,
                 w::rect(r.left(), (r.top() - 24.0).max(area.top as f32 + 2.0), tw + 12.0, 20.0),
@@ -202,7 +202,7 @@ impl Canvas {
             fonts.draw_top_left(
                 target, &label, r.left() + 6.0,
                 (r.top() - 23.0).max(area.top as f32 + 3.0),
-                theme::FONT_SIZE, false, theme::text(),
+                theme::font_size(), false, theme::text(),
             );
         }
     }

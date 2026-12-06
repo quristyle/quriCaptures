@@ -102,6 +102,8 @@ impl App {
         let ui = Ui::new()?;
         let x11 = ui.x11();
         let fonts = FontSet::load().ok_or("쓸 수 있는 글꼴을 찾지 못했습니다")?;
+        // 창을 만들기 전에 정해 둔다 — 창 크기도 글자 크기도 이 배율에서 나온다.
+        ui.init_ui_scale(&fonts);
         let (mut settings, loaded) = Settings::load();
         if !loaded {
             qc_info!("설정 파일이 없어 기본값으로 시작합니다 ({})", Settings::config_path().display());
@@ -171,12 +173,45 @@ impl App {
         app.apply_hotkeys();
         monitor::select_change_events(&app.x11);
         autostart::refresh_if_stale();
+        app.sync_autostart(loaded);
         editor_client::warn_if_missing();
 
         if restarted {
             app.notifier.warn("quriCapture", "자동으로 다시 시작했습니다");
         }
         Ok(app)
+    }
+
+    /// 설정의 「로그인할 때 자동 실행」과 실제 등록을 맞춘다.
+    ///
+    /// 두 자리가 따로 논다. 설정 파일의 `autostart`는 **글자**고, 진짜로
+    /// 로그인 때 뜨게 만드는 것은 `~/.config/autostart/quriCapture.desktop`이
+    /// 있느냐다. 설정 창은 둘을 같이 바꾸므로 평소에는 어긋나지 않지만,
+    /// 어긋나는 길이 둘 있다.
+    ///
+    /// * 첫 실행 — 기본값이 켬인데 `.desktop`은 아직 없다. 여기서 쓰지
+    ///   않으면 "설치했는데 다음 로그인에 안 뜬다"가 된다. 트레이에
+    ///   상주하는 프로그램이 안 떠 있으면 단축키도 아이콘도 없으므로,
+    ///   쓰는 사람 눈에는 설치가 안 된 것으로 보인다.
+    /// * 바깥에서 지웠을 때 — 예전 판의 `uninstall.sh`나 손으로 지운
+    ///   경우다. 설정에는 켬으로 남아 설정 창의 체크만 슬그머니 풀린다.
+    ///
+    /// 그래서 **설정 파일을 임자로 본다.** 끄는 길은 설정 창 하나이고,
+    /// 거기서 끄면 글자와 파일이 함께 꺼지므로 여기서 되살아나지 않는다.
+    fn sync_autostart(&mut self, loaded: bool) {
+        if self.settings.autostart != autostart::is_enabled() {
+            if let Err(e) = autostart::set_enabled(self.settings.autostart) {
+                qc_warn!("자동 실행을 맞추지 못했습니다: {e}");
+                self.settings.autostart = autostart::is_enabled();
+            }
+        }
+        // 첫 실행이면 설정 파일을 남긴다. 기본값이 그대로 파일이 되어야
+        // 다음부터는 이 자리가 비교만 하고 지나간다.
+        if !loaded {
+            if let Err(e) = self.settings.save() {
+                qc_warn!("첫 실행 설정을 저장하지 못했습니다: {e}");
+            }
+        }
     }
 
     fn start_tray(&mut self, tx: std::sync::mpsc::Sender<TrayCommand>) {

@@ -45,6 +45,9 @@ quriCapture — 트레이에 상주하는 가벼운 화면 캡처
   quriCapture --history       최근 캡처 목록을 연다
   quriCapture --quit          끝낸다 (워치독도 같이 끝난다)
 
+  quriCapture --enable-autostart   로그인할 때 자동 실행을 켠다 (설치 스크립트가 쓴다)
+  quriCapture --disable-autostart  그것을 끈다
+
 옵션:
   --no-watchdog               워치독을 띄우지 않는다 (디버깅용)
   --restarted                 워치독이 다시 띄운 것이다 (워치독이 붙인다)
@@ -92,6 +95,25 @@ fn main() -> ExitCode {
             "--version" | "-V" => {
                 println!("quriCapture {}", qc_core::APP_VERSION);
                 return ExitCode::SUCCESS;
+            }
+            // 자동 실행 등록은 파일 하나를 쓰는 일이라 X 서버도, 떠 있는
+            // 인스턴스도 필요 없다. 여기서 바로 끝낸다 — 설치 스크립트는
+            // 화면이 없는 자리(ssh·postinst)에서도 돌 수 있어야 한다.
+            "--enable-autostart" | "--disable-autostart" => {
+                let on = a == "--enable-autostart";
+                return match qc_core::app::autostart::set_enabled(on) {
+                    Ok(()) => {
+                        println!(
+                            "로그인할 때 자동 실행: {}",
+                            if on { "켬" } else { "끔" }
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        ExitCode::FAILURE
+                    }
+                };
             }
             _ => {}
         }

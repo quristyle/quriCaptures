@@ -118,6 +118,22 @@ impl Ui {
         Ok(Ui { inner: backend::Backend::new()? })
     }
 
+    /// 데스크톱 글꼴 크기에 UI 배율을 맞춘다. 창을 만들기 전에 한 번 부른다.
+    ///
+    /// 창 치수와 글자 크기가 전부 이 배율을 곱해 나오므로, 첫 창이 생기기
+    /// 전에 정해져 있어야 한다. 늦게 부르면 먼저 만들어진 창만 옛 배율로
+    /// 남는다.
+    ///
+    /// 화면 dpi는 OS마다 묻는 데가 다르다. X11이면 리소스 DB의 `Xft.dpi`고,
+    /// Windows는 `qc-core` 쪽에서 `GetDeviceCaps`로 직접 본다.
+    pub fn init_ui_scale(&self, fonts: &qc_core::render::FontSet) {
+        #[cfg(unix)]
+        let dpi = crate::x11::xft_dpi(&self.x11());
+        #[cfg(windows)]
+        let dpi = None;
+        qc_core::render::scale::init(fonts, dpi);
+    }
+
     pub fn create_window(&mut self, opts: WindowOptions<'_>) -> Result<Window, String> {
         let id = self.inner.create_window(&opts)?;
         Ok(Window { id })

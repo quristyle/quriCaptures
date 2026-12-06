@@ -39,10 +39,10 @@ impl Item {
     }
 }
 
-const ITEM_H: f32 = 28.0;
-const SEP_H: f32 = 9.0;
-const PAD_V: f32 = 6.0;
-const PAD_H: f32 = 14.0;
+fn item_h() -> f32 { theme::px(28.0) }
+fn sep_h() -> f32 { theme::px(9.0) }
+fn pad_v() -> f32 { theme::px(6.0) }
+fn pad_h() -> f32 { theme::px(14.0) }
 
 /// 메뉴를 띄우고 고를 때까지 돈다. 고른 항목의 번호(구분선 포함 인덱스),
 /// 취소하면 `None`.
@@ -52,18 +52,18 @@ pub fn run(
     items: &[Item],
     at: (i32, i32),
 ) -> Option<usize> {
-    let size = theme::FONT_SIZE;
-    let mut width: f32 = 120.0;
-    let mut height = PAD_V * 2.0;
+    let size = theme::font_size();
+    let mut width: f32 = theme::px(120.0);
+    let mut height = pad_v() * 2.0;
     for it in items {
         if it.separator {
-            height += SEP_H;
+            height += sep_h();
             continue;
         }
-        height += ITEM_H;
-        let mut w0 = fonts.measure(&it.label, size, false) + PAD_H * 2.0;
+        height += item_h();
+        let mut w0 = fonts.measure(&it.label, size, false) + pad_h() * 2.0;
         if !it.accel.is_empty() {
-            w0 += fonts.measure(&it.accel, theme::FONT_SIZE_SMALL, false) + 26.0;
+            w0 += fonts.measure(&it.accel, theme::font_size_small(), false) + theme::px(26.0);
         }
         width = width.max(w0);
     }
@@ -197,14 +197,14 @@ pub fn run(
 
 fn item_rects(items: &[Item], width: f32) -> Vec<(usize, f32, f32)> {
     let mut out = Vec::new();
-    let mut y = PAD_V;
+    let mut y = pad_v();
     for (i, it) in items.iter().enumerate() {
         if it.separator {
-            y += SEP_H;
+            y += sep_h();
             continue;
         }
-        out.push((i, y, ITEM_H));
-        y += ITEM_H;
+        out.push((i, y, item_h()));
+        y += item_h();
     }
     let _ = width;
     out
@@ -253,20 +253,20 @@ fn draw(surface: &mut Surface, fonts: &SharedFonts, items: &[Item], hover: Optio
     pm.fill(theme::rgba(0, 0, 0, 0));
 
     let all = w::rect(0.0, 0.0, width, height);
-    w::fill_rounded(pm, all, 8.0, theme::rgb(0x27, 0x29, 0x2E));
-    w::stroke_rounded(pm, all, 8.0, theme::border_strong(), 1.0);
+    w::fill_rounded(pm, all, theme::px(8.0), theme::rgb(0x27, 0x29, 0x2E));
+    w::stroke_rounded(pm, all, theme::px(8.0), theme::border_strong(), 1.0);
 
-    let size = theme::FONT_SIZE;
+    let size = theme::font_size();
     let m = fonts.metrics(size, false);
-    let mut y = PAD_V;
+    let mut y = pad_v();
     for (i, it) in items.iter().enumerate() {
         if it.separator {
-            w::separator(pm, PAD_H * 0.6, width - PAD_H * 0.6, y + SEP_H / 2.0);
-            y += SEP_H;
+            w::separator(pm, pad_h() * 0.6, width - pad_h() * 0.6, y + sep_h() / 2.0);
+            y += sep_h();
             continue;
         }
         if hover == Some(i) {
-            w::fill_rounded(pm, w::rect(4.0, y, width - 8.0, ITEM_H), 5.0, theme::accent());
+            w::fill_rounded(pm, w::rect(theme::px(4.0), y, width - theme::px(8.0), item_h()), theme::px(5.0), theme::accent());
         }
         let fg = if !it.enabled {
             theme::text_faint()
@@ -275,14 +275,14 @@ fn draw(surface: &mut Surface, fonts: &SharedFonts, items: &[Item], hover: Optio
         } else {
             theme::text()
         };
-        let ty = y + ITEM_H / 2.0 - (m.ascent + m.descent) / 2.0 + m.ascent;
-        fonts.draw(pm, &it.label, PAD_H, ty, size, false, fg);
+        let ty = y + item_h() / 2.0 - (m.ascent + m.descent) / 2.0 + m.ascent;
+        fonts.draw(pm, &it.label, pad_h(), ty, size, false, fg);
         if !it.accel.is_empty() {
-            let s = theme::FONT_SIZE_SMALL;
+            let s = theme::font_size_small();
             let aw = fonts.measure(&it.accel, s, false);
             let afg = if hover == Some(i) { theme::with_alpha(theme::text_on_accent(), 0.75) } else { theme::text_faint() };
-            fonts.draw(pm, &it.accel, width - PAD_H - aw, ty, s, false, afg);
+            fonts.draw(pm, &it.accel, width - pad_h() - aw, ty, s, false, afg);
         }
-        y += ITEM_H;
+        y += item_h();
     }
 }

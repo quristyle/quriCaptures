@@ -57,6 +57,7 @@ impl Host {
     pub fn new() -> Result<Host, String> {
         let ui = Ui::new()?;
         let fonts = FontSet::load().ok_or("쓸 수 있는 글꼴을 찾지 못했습니다")?;
+        ui.init_ui_scale(&fonts);
         let (settings, _) = Settings::load();
 
         let waker = Waker::new().ok_or("깨우기 신호를 만들지 못했습니다")?;

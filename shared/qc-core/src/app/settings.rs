@@ -126,6 +126,12 @@ pub struct Settings {
 
     /// 로그인할 때 자동 실행. 실제 등록 여부는 `~/.config/autostart`에 있는
     /// `.desktop` 파일이 정하고, 이 값은 설정 창에 체크를 표시하는 데 쓴다.
+    ///
+    /// 기본값이 켬인 이유는 이것이 **트레이에 상주하는 프로그램**이기
+    /// 때문이다. 로그인할 때 뜨지 않으면 다음 로그인부터 단축키도 트레이
+    /// 아이콘도 없는 채로 있게 되고, 사용자 눈에는 "설치가 안 됐다"로
+    /// 보인다. 실제로 그렇게 보고가 왔다. 첫 실행에서 이 기본값을 보고
+    /// `.desktop`을 실제로 써 둔다(quri-capture `App::new`).
     pub autostart: bool,
 
     #[serde(with = "hotkey_serde")]
@@ -163,7 +169,7 @@ impl Default for Settings {
 
             grab_desktop_hotkeys: true,
             released_bindings: Vec::new(),
-            autostart: false,
+            autostart: true,
 
             hotkey_region: hotkey::DEFAULT_REGION,
             hotkey_monitor: hotkey::DEFAULT_MONITOR,

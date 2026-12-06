@@ -73,7 +73,14 @@ pub fn swatches() -> [Color; 8] { [
 /// 굵기 견본. 편집 창의 `[` `]`가 이 목록을 오간다.
 pub const THICKNESSES: [f32; 5] = [2.0, 3.0, 5.0, 8.0, 12.0];
 
-// --- 치수 (논리 픽셀, UI 배율을 곱해 쓴다) ---
+// --- 치수 ---
+//
+// 상수는 **설계할 때의 크기**고, 실제로 쓰는 것은 아래 함수들이다. 데스크톱
+// 글꼴 크기에 맞춘 배율(`render::scale`)을 곱해 돌려준다 — 그리는 자리에서
+// 상수를 바로 쓰면 그 자리만 배율을 안 따라가 어긋난다.
+//
+// `px()`로 자기 숫자를 넘기는 길도 열어 둔다. 창마다 제 치수가 있는데
+// 그것까지 여기 모아 두면 이 파일이 모든 창의 레이아웃을 알게 된다.
 pub const FONT_SIZE: f32 = 13.0;
 pub const FONT_SIZE_SMALL: f32 = 11.0;
 pub const FONT_SIZE_LARGE: f32 = 15.0;
@@ -82,6 +89,51 @@ pub const PADDING: f32 = 10.0;
 pub const ROW_HEIGHT: f32 = 30.0;
 pub const TOOLBAR_HEIGHT: f32 = 44.0;
 pub const TOOL_BUTTON: f32 = 34.0;
+
+/// 데스크톱 글꼴에 맞춘 배율 그 자체. 치수 하나를 옮길 때는 `px`를 쓴다.
+#[inline]
+pub fn ui_scale() -> f32 {
+    super::scale::ui_scale()
+}
+
+/// 설계 치수 하나를 지금 배율로 옮긴다.
+#[inline]
+pub fn px(design: f32) -> f32 {
+    design * super::scale::ui_scale()
+}
+
+#[inline]
+pub fn font_size() -> f32 {
+    px(FONT_SIZE)
+}
+#[inline]
+pub fn font_size_small() -> f32 {
+    px(FONT_SIZE_SMALL)
+}
+#[inline]
+pub fn font_size_large() -> f32 {
+    px(FONT_SIZE_LARGE)
+}
+#[inline]
+pub fn radius() -> f32 {
+    px(RADIUS)
+}
+#[inline]
+pub fn padding() -> f32 {
+    px(PADDING)
+}
+#[inline]
+pub fn row_height() -> f32 {
+    px(ROW_HEIGHT)
+}
+#[inline]
+pub fn toolbar_height() -> f32 {
+    px(TOOLBAR_HEIGHT)
+}
+#[inline]
+pub fn tool_button() -> f32 {
+    px(TOOL_BUTTON)
+}
 
 /// 색을 조금 밝게/어둡게. 눌림 상태를 만들 때 쓴다.
 /// 팔레트를 상수가 아니라 함수로 둔 이유: tiny-skia의 `Color`는 const로

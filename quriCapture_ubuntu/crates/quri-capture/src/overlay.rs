@@ -387,7 +387,8 @@ impl Overlay {
             self.restore_bright(r);
         }
 
-        let scale = 1.0f32;
+        // 데스크톱 글꼴에 맞춘 배율. 오버레이의 글자·안내 상자도 같이 간다.
+        let scale = theme::ui_scale();
         let (sel_exists, is_window_hint) = (self.selection.is_some(), self.anchor.is_none() && self.hover.is_some());
 
         if let Some(r) = highlight {
@@ -463,7 +464,7 @@ impl Overlay {
     /// 네 모서리의 작은 네모. "여기를 끌면 된다"가 아니라 "여기까지다"를
     /// 보여 주는 표시다 — 오버레이에서는 크기 조절을 방향키로 한다.
     fn draw_handles(&mut self, local: Rect) {
-        let s = 6.0;
+        let s = theme::px(6.0);
         let pts = [
             (local.left as f32, local.top as f32),
             (local.right as f32, local.top as f32),
@@ -485,17 +486,17 @@ impl Overlay {
             "{} × {}   ({}, {})",
             screen_rect.width(), screen_rect.height(), screen_rect.left, screen_rect.top
         );
-        let size = theme::FONT_SIZE;
-        let pad = 6.0;
+        let size = theme::font_size();
+        let pad = theme::px(6.0);
         let tw = self.fonts.measure(&text, size, false);
         let m = self.fonts.metrics(size, false);
         let bw = tw + pad * 2.0;
         let bh = m.ascent + m.descent + pad;
 
         let mut bx = local.left as f32;
-        let mut by = local.top as f32 - bh - 6.0;
+        let mut by = local.top as f32 - bh - theme::px(6.0);
         if by < 2.0 {
-            by = local.top as f32 + 6.0;
+            by = local.top as f32 + theme::px(6.0);
         }
         if bx + bw > self.canvas.width() as f32 {
             bx = self.canvas.width() as f32 - bw - 2.0;
@@ -503,8 +504,8 @@ impl Overlay {
         bx = bx.max(2.0);
 
         let r = w::rect(bx, by, bw, bh);
-        w::fill_rounded(&mut self.canvas, r, 4.0, theme::rgba(0x12, 0x14, 0x17, 0xDC));
-        w::stroke_rounded(&mut self.canvas, r, 4.0, theme::with_alpha(accent, 0.6), 1.0);
+        w::fill_rounded(&mut self.canvas, r, theme::px(4.0), theme::rgba(0x12, 0x14, 0x17, 0xDC));
+        w::stroke_rounded(&mut self.canvas, r, theme::px(4.0), theme::with_alpha(accent, 0.6), 1.0);
         self.fonts.draw(
             &mut self.canvas, &text,
             bx + pad, by + bh / 2.0 - (m.ascent + m.descent) / 2.0 + m.ascent,
@@ -519,8 +520,12 @@ impl Overlay {
         let local = self.to_local_point(self.cursor);
 
         // 커서를 가리지 않게 네 방향 중 자리가 나는 쪽에 붙인다.
-        let gap = 22;
-        let text_h = 34;
+        let gap = theme::px(22.0) as i32;
+        // 글자 두 줄(좌표·색)이 들어가는 띠. 데스크톱 글꼴이 커지면 글자도
+        // 커지므로 띠도 같이 키운다 — 안 그러면 아래 줄이 잘린다.
+        // 돋보기 자체(`MAG_SIZE`)는 그대로 둔다. 화면 픽셀 하나를 여덟 배로
+        // 보여 주는 자리라, 배율을 곱하면 "한 픽셀"이 무엇인지 흐려진다.
+        let text_h = theme::px(34.0) as i32;
         let box_w = MAG_SIZE;
         let box_h = MAG_SIZE + text_h;
         let mut bx = local.0 + gap;
@@ -590,18 +595,18 @@ impl Overlay {
         };
         let info_rect = w::rect(bxf - 1.0, byf + MAG_SIZE as f32 + 1.0, MAG_SIZE as f32 + 2.0, text_h as f32);
         w::fill_rect(&mut self.canvas, info_rect, theme::rgba(0x12, 0x14, 0x17, 0xE6));
-        let s = theme::FONT_SIZE_SMALL;
+        let s = theme::font_size_small();
         self.fonts.draw_top_left(
             &mut self.canvas, &format!("{cx}, {cy}"),
-            bxf + 5.0, byf + MAG_SIZE as f32 + 3.0, s, false, theme::text_dim(),
+            bxf + theme::px(5.0), byf + MAG_SIZE as f32 + theme::px(3.0), s, false, theme::text_dim(),
         );
         // 색 견본 한 칸을 글자 옆에 붙인다. 숫자만으로는 감이 안 온다.
-        let sw = w::rect(bxf + 5.0, byf + MAG_SIZE as f32 + 19.0, 10.0, 10.0);
+        let sw = w::rect(bxf + theme::px(5.0), byf + MAG_SIZE as f32 + theme::px(19.0), theme::px(10.0), theme::px(10.0));
         w::fill_rect(&mut self.canvas, sw, theme::rgb(r, g, b));
         w::stroke_rect(&mut self.canvas, sw, theme::rgba(0xFF, 0xFF, 0xFF, 0x66), 1.0);
         self.fonts.draw_top_left(
             &mut self.canvas, &format!("#{r:02X}{g:02X}{b:02X}"),
-            bxf + 20.0, byf + MAG_SIZE as f32 + 17.0, s, false, theme::text(),
+            bxf + theme::px(20.0), byf + MAG_SIZE as f32 + theme::px(17.0), s, false, theme::text(),
         );
     }
 
@@ -611,8 +616,8 @@ impl Overlay {
             "드래그로 영역을 고릅니다 · 창 위에서 그냥 클릭하면 그 창 전체",
             "방향키 1px (Shift 10px) · Enter 확정 · A 전체 화면 · M 돋보기 · 오른쪽 버튼 해제 · Esc 취소",
         ];
-        let size = theme::FONT_SIZE;
-        let small = theme::FONT_SIZE_SMALL;
+        let size = theme::font_size();
+        let small = theme::font_size_small();
         let pad = 14.0 * scale;
         let w0 = self.fonts.measure(lines[0], size, true);
         let w1 = self.fonts.measure(lines[1], small, false);
@@ -629,9 +634,9 @@ impl Overlay {
         let by = local.top as f32 + 52.0 * scale;
 
         let r = w::rect(bx, by, bw, bh);
-        w::drop_shadow(&mut self.canvas, r, 8.0, 8.0);
-        w::fill_rounded(&mut self.canvas, r, 8.0, theme::rgba(0x1A, 0x1C, 0x20, 0xF0));
-        w::stroke_rounded(&mut self.canvas, r, 8.0, theme::border_strong(), 1.0);
+        w::drop_shadow(&mut self.canvas, r, theme::px(8.0), theme::px(8.0));
+        w::fill_rounded(&mut self.canvas, r, theme::px(8.0), theme::rgba(0x1A, 0x1C, 0x20, 0xF0));
+        w::stroke_rounded(&mut self.canvas, r, theme::px(8.0), theme::border_strong(), 1.0);
         self.fonts.draw_top_left(
             &mut self.canvas, lines[0],
             bx + pad, by + 10.0 * scale, size, true, theme::text(),

@@ -284,6 +284,26 @@ impl FontSet {
         candidates.last().copied().unwrap_or("?")
     }
 
+    /// 줄 상자 높이를 em으로 나눈 비.
+    ///
+    /// `PxScale`이 받는 수는 em이 **아니라** 이 줄 상자 높이(ascent −
+    /// descent)다. 그래서 `size`를 13으로 주면 실제 글자는 `13 / 이 비`
+    /// 만큼의 em으로 그려진다. 데스크톱 글꼴 크기(pt→px는 em이다)와
+    /// 맞추려면 이 비를 알아야 한다 — `render::scale`이 쓴다.
+    ///
+    /// 글꼴마다 다르다. DejaVu는 1.17쯤이고, 한자까지 담은 Noto Sans CJK는
+    /// em 상자가 커서 더 크다.
+    pub fn line_box_per_em(&self) -> f32 {
+        self.fonts
+            .first()
+            .and_then(|f| {
+                let upem = f.units_per_em()?;
+                (upem > 0.0).then(|| f.height_unscaled() / upem)
+            })
+            .filter(|r| (0.5..=3.0).contains(r))
+            .unwrap_or(1.17)
+    }
+
     /// 글자 높이 관련 값. 줄 간격과 세로 가운데 맞춤에 쓴다.
     pub fn metrics(&self, size: f32, bold: bool) -> TextMetrics {
         let Some(f) = self.pick(bold).first() else {
