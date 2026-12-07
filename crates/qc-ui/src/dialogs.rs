@@ -16,7 +16,7 @@ pub use qc_core::io::dialogs::{available, confirm, message, open_path, pick_dire
 #[cfg(windows)]
 mod imp {
     use std::path::{Path, PathBuf};
-    use windows::core::{HSTRING, PCWSTR};
+    use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx,
@@ -26,11 +26,11 @@ mod imp {
         GetSaveFileNameW, OPENFILENAMEW, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
     };
     use windows::Win32::UI::Shell::{
-        FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+        FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, ShellExecuteW,
         FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_YESNO,
+        MessageBoxW, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_YESNO, SW_SHOWNORMAL,
     };
 
     /// 대화상자를 매달 창.
@@ -199,10 +199,48 @@ mod imp {
         r == IDYES
     }
 
+    /// 폴더·파일·주소를 OS 의 기본 프로그램으로 연다.
+    ///
+    /// 한때 `explorer.exe` 를 부르는 한 줄이었다. "COM 초기화가 필요 없다"
+    /// 가 이유였는데, **프로토콜 주소에서 조용히 실패한다.** 설정 창의
+    /// 「편지 쓰기」가 그랬다 — `mailto:` 의 기본 프로그램이 스토어 앱
+    /// (AppX)이면 탐색기가 그 활성화를 넘기지 못하고 아무 일도 안 한다.
+    /// `https://` 는 멀쩡히 열려서 더 헷갈렸다.
+    ///
+    /// `ShellExecuteW` 가 바로 그 "기본 프로그램으로 열기"다. 파일·폴더·
+    /// http·mailto 를 가리지 않고, 스토어 앱 핸들러도 제대로 깨운다.
+    ///
+    /// **다른 실마리에서 부른다.** 스토어 앱을 깨우는 데 한두 박자 걸리는데
+    /// 그동안 창이 멎으면 눌러도 반응이 없는 것처럼 보인다. COM 아파트도
+    /// 그 실마리 안에서 열고 닫아 UI 실마리를 건드리지 않는다.
     pub fn open_path(path: &Path) {
-        // 탐색기로 연다. ShellExecute 대신 explorer.exe를 부르면 COM
-        // 초기화가 필요 없다.
-        let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+        let target = HSTRING::from(path.as_os_str());
+        let fallback = path.to_path_buf();
+        std::thread::spawn(move || unsafe {
+            const RPC_E_CHANGED_MODE: i32 = 0x8001_0106u32 as i32;
+            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let ours = hr.0 != RPC_E_CHANGED_MODE;
+
+            // 돌려주는 값이 32 보다 커야 성공이다. 창은 매달지 않는다 —
+            // 다른 실마리에서 남의 창을 주인으로 주면 엉킨다.
+            let r = ShellExecuteW(
+                None,
+                w!("open"),
+                &target,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+            let ok = r.0 as usize > 32;
+
+            if ours {
+                CoUninitialize();
+            }
+            if !ok {
+                // 마지막 길. 파일·폴더는 이쪽으로도 열린다.
+                let _ = std::process::Command::new("explorer.exe").arg(&fallback).spawn();
+            }
+        });
     }
 }
 

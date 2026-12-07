@@ -42,6 +42,7 @@ pub enum SettingsAction {
 /// * `단축키` — 조합이 안 먹을 때만 들어온다
 /// * `일반` — 알림·자동 실행·설정 파일
 /// * `업데이트` — 새 버전 확인과 갈아 끼우기
+/// * `제작자` — 만든 사람과 닿는 길. 평생 한두 번 볼 자리라 맨 끝이다.
 ///
 /// 「알림」을 `일반`에 둔 것은 두 칸뿐이라 탭 하나를 쓰기 아까워서다.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,11 +52,12 @@ enum Tab {
     Hotkeys,
     General,
     Update,
+    About,
 }
 
 impl Tab {
     fn all() -> &'static [Tab] {
-        &[Tab::Save, Tab::Capture, Tab::Hotkeys, Tab::General, Tab::Update]
+        &[Tab::Save, Tab::Capture, Tab::Hotkeys, Tab::General, Tab::Update, Tab::About]
     }
 
     fn label(self) -> &'static str {
@@ -65,6 +67,7 @@ impl Tab {
             Tab::Hotkeys => "단축키",
             Tab::General => "일반",
             Tab::Update => "업데이트",
+            Tab::About => "제작자",
         }
     }
 }
@@ -109,6 +112,12 @@ enum Id {
     InstallUpdate,
     /// 배포 사이트를 브라우저로 연다 — 직접 받아 갈 사람용.
     DownloadPage,
+    /// 만든 사람에게 편지를 쓴다.
+    AuthorMail,
+    /// 홈페이지를 브라우저로 연다.
+    Homepage,
+    /// 문의 페이지를 브라우저로 연다.
+    ContactPage,
     /// 갈아 끼운 뒤 다시 시작한다.
     RestartNow,
     Ok,
@@ -549,6 +558,18 @@ impl SettingsWindow {
             // 브라우저로 연다. `open_path` 는 Windows 에서 `explorer.exe`,
             // 유닉스에서 `xdg-open` 이라 둘 다 주소를 그대로 받는다.
             Id::DownloadPage => dialogs::open_path(std::path::Path::new(update::DOWNLOAD_PAGE)),
+            // `mailto:` 는 기본 메일 프로그램이 받는다. 없으면 OS 가
+            // "이 파일을 열 앱을 고르세요" 를 띄운다 — 조용히 아무 일도
+            // 안 하는 것보다는 낫다.
+            // 제목의 빈칸은 `%20` 으로 적는다. 날것으로 두면 받는 쪽마다
+            // 거기서 주소를 끊어 읽는 것이 있다.
+            Id::AuthorMail => dialogs::open_path(std::path::Path::new(&format!(
+                "mailto:{}?subject=quriCapture%20{}",
+                qc_core::AUTHOR_MAIL,
+                qc_core::APP_VERSION
+            ))),
+            Id::Homepage => dialogs::open_path(std::path::Path::new(qc_core::HOMEPAGE)),
+            Id::ContactPage => dialogs::open_path(std::path::Path::new(qc_core::CONTACT_PAGE)),
             Id::RestartNow => {
                 self.closed = true;
                 return SettingsAction::Restart;
@@ -924,6 +945,11 @@ impl SettingsWindow {
             Tab::Update => {
                 y = self.update_tab(&mut pm, fonts, y, fx, fw, half, col1, vw);
             }
+
+            // ---------------------------------------------------------------
+            Tab::About => {
+                y = self.about_tab(&mut pm, fonts, y, fx, half, col1, vw);
+            }
         }
 
         self.content_h = y + self.scroll + theme::px(60.0);
@@ -1182,6 +1208,58 @@ impl SettingsWindow {
         y += theme::px(16.0);
         self.hint(pm, fonts, pad(), y - sc,
             "설정과 최근 캡처는 그대로 둡니다. 옛 실행 파일은 다음에 뜰 때 치웁니다.");
+        y += theme::px(16.0) + pad();
+        y
+    }
+
+    /// 「제작자」 묶음. 읽을 것 셋과 누를 것 둘뿐이다.
+    #[allow(clippy::too_many_arguments)]
+    fn about_tab(
+        &mut self,
+        pm: &mut tiny_skia::Pixmap,
+        fonts: &SharedFonts,
+        mut y: f32,
+        fx: f32,
+        half: f32,
+        col1: f32,
+        vw: f32,
+    ) -> f32 {
+        let sc = self.scroll;
+        let text = |pm: &mut tiny_skia::Pixmap, x: f32, y: f32, t: &str| {
+            fonts.draw_top_left(pm, t, x, y - sc + theme::px(8.0), theme::font_size(), false, theme::text());
+        };
+
+        self.label(pm, fonts, "프로그램", y);
+        text(pm, fx, y, &format!("{} {}", qc_core::APP_NAME, qc_core::APP_VERSION));
+        y += row() + row_gap();
+
+        self.label(pm, fonts, "만든 이", y);
+        text(pm, fx, y, qc_core::AUTHOR_NAME);
+        y += row() + row_gap();
+
+        self.label(pm, fonts, "전자우편", y);
+        text(pm, fx, y, qc_core::AUTHOR_MAIL);
+        self.button(pm, fonts, Id::AuthorMail, w::rect(col1, y, half, row()), "편지 쓰기", false);
+        y += row() + row_gap();
+
+        self.label(pm, fonts, "홈페이지", y);
+        // `https://` 는 떼고 보여 준다. 주소창이 아니라 읽을 글자다.
+        text(pm, fx, y, qc_core::HOMEPAGE.trim_start_matches("https://"));
+        self.button(pm, fonts, Id::Homepage, w::rect(col1, y, half, row()), "홈페이지 열기", false);
+        y += row() + row_gap();
+
+        self.label(pm, fonts, "문의", y);
+        text(pm, fx, y, qc_core::CONTACT_PAGE.trim_start_matches("https://"));
+        self.button(pm, fonts, Id::ContactPage, w::rect(col1, y, half, row()), "문의하기", false);
+        y += row() + pad();
+
+        w::separator(pm, pad(), vw - pad(), y - sc);
+        y += theme::px(12.0);
+        self.hint(pm, fonts, pad(), y - sc,
+            "안 되는 것이나 있었으면 하는 것이 있으면 알려 주세요. 어떤 상황에서 그랬는지와");
+        y += theme::px(16.0);
+        self.hint(pm, fonts, pad(), y - sc,
+            "함께 「일반」 묶음의 설정 파일을 같이 보내 주시면 찾기 쉽습니다.");
         y += theme::px(16.0) + pad();
         y
     }

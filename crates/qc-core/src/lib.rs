@@ -32,3 +32,14 @@ pub mod render;
 /// 소켓 경로가 전부 여기서 갈라져 나온다.
 pub const APP_NAME: &str = "quriCapture";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// 만든 사람과 닿는 길. 설정 창의 「제작자」 묶음이 쓴다.
+///
+/// 여기 한 곳에 둔 것은 **이런 글자가 흩어지면 하나만 바뀔 때 나머지가
+/// 남기 때문**이다. 내려받는 자리(`app::update::DOWNLOAD_PAGE`)도 같은
+/// 집이라 주소가 바뀌면 둘을 같이 봐야 한다.
+pub const AUTHOR_NAME: &str = "quristyle";
+pub const AUTHOR_MAIL: &str = "quristyle@gmail.com";
+pub const HOMEPAGE: &str = "https://jsini.co.kr";
+/// 문의 창구. 편지보다 이쪽이 편한 사람이 있다.
+pub const CONTACT_PAGE: &str = "https://jsini.co.kr/ko/contact";
