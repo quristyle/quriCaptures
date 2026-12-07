@@ -491,10 +491,15 @@ impl App {
     ///
     /// - **편집 창을 열어도 파일 저장은 그대로 한다.** 손대기 전 원본이 늘
     ///   남는다.
-    /// - **편집 모드에서는 클립보드에 넣지 않는다.** 파일은 쌓이기만 하지만
-    ///   클립보드는 들어 있던 것을 밀어낸다 — 편집하려고 띄워 둔 창을 두고
-    ///   무심코 붙여 넣으면 주석 없는 원본이 들어간다. 편집 창의 `Ctrl+C`가
-    ///   그 시점을 정한다.
+    /// - **클립보드도 체크한 대로 넣는다.** 전에는 편집 창이 열리면
+    ///   건너뛰었다. "주석 없는 원본이 클립보드에 들어가면 곤란하다" 는
+    ///   생각이었는데, 그 결과 설정 창에 체크가 둘 다 켜져 있는데도
+    ///   클립보드에 아무것도 안 들어갔다. **켜 둔 것이 조용히 안 되는 쪽이
+    ///   더 나쁘다.**
+    ///
+    ///   원래 걱정도 실제로는 문제가 아니다. 캡처하면 원본이 들어가고,
+    ///   주석을 단 뒤 편집 창에서 `Ctrl+C` 를 누르면 그것이 덮어쓴다.
+    ///   원본이 먼저 들어가 있는 것은 체크를 켠 사람이 바란 일이다.
     /// - **히스토리에는 찍은 그대로**가 남는다.
     fn deliver(&mut self, image: CpuImage, rect: Rect, label: String) {
         let mut to_editor = false;
@@ -535,8 +540,9 @@ impl App {
             }
         }
 
-        // 클립보드 — 편집 모드가 아닐 때만.
-        if self.settings.copy_to_clipboard && !to_editor {
+        // 클립보드 — 켜 둔 대로. 편집 창을 열었는지는 보지 않는다
+        // (머리말 참고).
+        if self.settings.copy_to_clipboard {
             let uri = saved_path.as_ref().map(|p| format!("file://{}", p.display()));
             if let Err(e) = self.ui.set_clipboard_image(image.clone(), uri) {
                 qc_warn!("클립보드에 넣지 못했습니다: {e}");
@@ -565,12 +571,18 @@ impl App {
         // 알림 — 저장이 끝나면 저장 쪽에서 한 번 더 알리므로, 여기서는
         // 파일로 저장하지 않는 경우에만 알린다. 두 번 뜨면 성가시다.
         if self.settings.may_notify_capture() && saved_path.is_none() {
-            let where_to = if to_editor {
-                "편집 창으로 보냈습니다"
-            } else if self.settings.copy_to_clipboard {
-                "클립보드에 넣었습니다"
-            } else {
-                "캡처했습니다"
+            // 둘 다 했으면 둘 다 말한다. 하나만 말하면 "클립보드는 안
+            // 된 건가" 하고 다시 확인하게 된다.
+            let mut did: Vec<&str> = Vec::new();
+            if to_editor {
+                did.push("편집 창");
+            }
+            if self.settings.copy_to_clipboard {
+                did.push("클립보드");
+            }
+            let where_to = match did.len() {
+                0 => "캡처했습니다".to_string(),
+                _ => format!("{} 로 보냈습니다", did.join(" · ")),
             };
             self.notifier.info("quriCapture", &format!("{label} — {where_to}"));
         }
