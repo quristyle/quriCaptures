@@ -948,7 +948,7 @@ impl SettingsWindow {
 
             // ---------------------------------------------------------------
             Tab::About => {
-                y = self.about_tab(&mut pm, fonts, y, fx, half, col1, vw);
+                y = self.about_tab(&mut pm, fonts, y, fx, half, col1);
             }
         }
 
@@ -1212,8 +1212,7 @@ impl SettingsWindow {
         y
     }
 
-    /// 「제작자」 묶음. 읽을 것 셋과 누를 것 둘뿐이다.
-    #[allow(clippy::too_many_arguments)]
+    /// 「제작자」 묶음. 닿는 길 셋뿐이다.
     fn about_tab(
         &mut self,
         pm: &mut tiny_skia::Pixmap,
@@ -1222,20 +1221,11 @@ impl SettingsWindow {
         fx: f32,
         half: f32,
         col1: f32,
-        vw: f32,
     ) -> f32 {
         let sc = self.scroll;
         let text = |pm: &mut tiny_skia::Pixmap, x: f32, y: f32, t: &str| {
             fonts.draw_top_left(pm, t, x, y - sc + theme::px(8.0), theme::font_size(), false, theme::text());
         };
-
-        self.label(pm, fonts, "프로그램", y);
-        text(pm, fx, y, &format!("{} {}", qc_core::APP_NAME, qc_core::APP_VERSION));
-        y += row() + row_gap();
-
-        self.label(pm, fonts, "만든 이", y);
-        text(pm, fx, y, qc_core::AUTHOR_NAME);
-        y += row() + row_gap();
 
         self.label(pm, fonts, "전자우편", y);
         text(pm, fx, y, qc_core::AUTHOR_MAIL);
@@ -1252,15 +1242,6 @@ impl SettingsWindow {
         text(pm, fx, y, qc_core::CONTACT_PAGE.trim_start_matches("https://"));
         self.button(pm, fonts, Id::ContactPage, w::rect(col1, y, half, row()), "문의하기", false);
         y += row() + pad();
-
-        w::separator(pm, pad(), vw - pad(), y - sc);
-        y += theme::px(12.0);
-        self.hint(pm, fonts, pad(), y - sc,
-            "안 되는 것이나 있었으면 하는 것이 있으면 알려 주세요. 어떤 상황에서 그랬는지와");
-        y += theme::px(16.0);
-        self.hint(pm, fonts, pad(), y - sc,
-            "함께 「일반」 묶음의 설정 파일을 같이 보내 주시면 찾기 쉽습니다.");
-        y += theme::px(16.0) + pad();
         y
     }
 
