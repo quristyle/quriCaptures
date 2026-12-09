@@ -60,7 +60,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDC_SIZENWSE, IDC_SIZEWE, LWA_ALPHA, MSG, PM_REMOVE,
     HTCLIENT, QS_ALLINPUT,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_SHOW, WM_CHAR, WM_CLOSE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_SHOW, SW_SHOWNOACTIVATE,
+    WM_CHAR, WM_CLOSE,
     WM_DESTROY,
     WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE, WM_SYSKEYDOWN,
@@ -371,6 +372,20 @@ impl Backend {
         if let Some(e) = self.windows.get(&window.0) {
             unsafe {
                 let _ = ShowWindow(e.hwnd, if visible { SW_SHOW } else { SW_HIDE });
+            }
+        }
+    }
+
+    /// 보이되 **앞으로 끌어내지 않는다.**
+    ///
+    /// `SW_SHOW` 는 창을 활성으로 만든다. 메뉴의 하위 메뉴처럼 이미 입력을
+    /// 쥔 창 **옆에** 띄우는 창에서는 그것이 곧 사고다 — 새 창이 포커스를
+    /// 가져가면서 먼저 뜬 창이 `WM_KILLFOCUS` 를 받고(메뉴는 그것을 "딴 데를
+    /// 눌렀다"로 읽어 접는다), 쥐고 있던 마우스 캡처까지 놓는다.
+    pub fn show_inactive(&mut self, window: WindowId) {
+        if let Some(e) = self.windows.get(&window.0) {
+            unsafe {
+                let _ = ShowWindow(e.hwnd, SW_SHOWNOACTIVATE);
             }
         }
     }

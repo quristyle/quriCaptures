@@ -183,6 +183,11 @@ impl Ui {
     pub fn hide(&mut self, window: WindowId) {
         self.inner.show(window, false);
     }
+    /// 보이되 포커스는 그대로 둔다. 하위 메뉴처럼 입력을 쥔 창 옆에
+    /// 덧붙이는 창에 쓴다 — 자세한 사정은 백엔드 쪽에 적어 두었다.
+    pub fn show_inactive(&mut self, window: WindowId) {
+        self.inner.show_inactive(window);
+    }
     pub fn raise(&mut self, window: WindowId) {
         self.inner.raise(window);
     }

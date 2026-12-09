@@ -132,6 +132,13 @@ impl Backend {
         }
     }
 
+    /// 보이되 앞으로 끌어내지 않는다. X11 에서는 `show` 와 같은 일이다 —
+    /// 창을 올리는 것만으로는 포커스가 움직이지 않는다. Windows 쪽에서만
+    /// 뜻이 갈린다.
+    pub fn show_inactive(&mut self, window: WindowId) {
+        winmod::map(&self.x11, window.0 as u32);
+    }
+
     /// 창을 앞으로 가져온다.
     ///
     /// 창 관리자가 관리하는 창은 **우리가 직접 올리면 안 된다.** 스택을

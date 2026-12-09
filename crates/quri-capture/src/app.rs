@@ -359,6 +359,14 @@ impl App {
     }
 
     pub fn start_capture(&mut self, mode: CaptureMode) {
+        // 「활성 모니터」는 **숨기기 전에** 어느 모니터인지부터 정한다.
+        // 우리 창이나 편집 창을 내리는 순간 활성 창이 다른 것으로 넘어가고,
+        // 그러면 그 창이 있던 화면이 아니라 엉뚱한 화면을 찍는다.
+        let active_monitor = match mode {
+            CaptureMode::ActiveMonitor => self.active_monitor(),
+            _ => None,
+        };
+
         // 우리 창이 캡처에 끼어들면 곤란하다. 잠깐 숨긴다.
         let hidden = self.hide_own_windows(mode);
 
@@ -368,6 +376,18 @@ impl App {
                 .capture
                 .capture_monitor_at_pointer(self.capture_options())
                 .map(|r| Some((r.image, r.rect, format!("모니터 전체 {}×{}", r.rect.width(), r.rect.height())))),
+            // 어느 모니터인지 못 알아냈으면 커서가 있는 쪽으로 간다 —
+            // 활성 창이 없는 상태(바탕화면만 떠 있는 때)가 그렇다.
+            CaptureMode::ActiveMonitor => match active_monitor {
+                Some(i) => self
+                    .capture
+                    .capture_monitor(i, self.capture_options())
+                    .map(|r| Some((r.image, r.rect, format!("활성 모니터 {}×{}", r.rect.width(), r.rect.height())))),
+                None => self
+                    .capture
+                    .capture_monitor_at_pointer(self.capture_options())
+                    .map(|r| Some((r.image, r.rect, format!("모니터 전체 {}×{}", r.rect.width(), r.rect.height())))),
+            },
             CaptureMode::Window => self.capture_active_window(),
             CaptureMode::Repeat => match self.last_region {
                 Some(rect) => self
@@ -466,6 +486,17 @@ impl App {
                 }
             }
         }
+    }
+
+    /// 활성 창이 올라가 있는 모니터. 활성 창이 없으면 `None`.
+    ///
+    /// 창의 **복판**으로 가린다. 모서리로 가리면 화면 경계에 걸쳐 놓은 창이
+    /// 눈으로 보는 것과 다른 쪽으로 떨어진다.
+    fn active_monitor(&self) -> Option<usize> {
+        let own = self.own_windows();
+        let r = self.capture.active_or_pointer_window(&own)?.rect;
+        let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        qc_capture::monitor_at(self.capture.monitors(), cx, cy).map(|m| m.index)
     }
 
     fn capture_active_window(&mut self) -> Result<Option<(CpuImage, Rect, String)>, String> {
@@ -827,9 +858,10 @@ impl App {
         let (items, ids) = menu::popup_items(&model);
         let at = self.ui.pointer_position();
         let fonts = self.fonts.clone();
-        let picked = crate::popup::run(&mut self.ui, &fonts, &items, at);
-        let Some(index) = picked else { return };
-        let Some(&id) = ids.get(index) else { return };
+        // 하위 메뉴가 있으므로 "몇 번째"가 아니라 "어느 자리"로 돌아온다.
+        let picked = crate::popup::run_path(&mut self.ui, &fonts, &items, at);
+        let Some(path) = picked else { return };
+        let Some(id) = menu::id_for_path(&ids, &path) else { return };
         if let Some(cmd) = menu::command_for(id, true) {
             self.on_tray_command(cmd);
         }
@@ -1152,10 +1184,11 @@ impl App {
                 }
                 self.start_capture(mode)
             }
-            TrayCommand::CaptureDelayed(secs) => {
+            TrayCommand::CaptureDelayed { secs, mode } => {
                 self.pending_capture =
-                    Some((Instant::now() + Duration::from_secs(secs as u64), CaptureMode::Region));
-                self.notifier.info("quriCapture", &format!("{secs}초 뒤에 영역 선택을 띄웁니다"));
+                    Some((Instant::now() + Duration::from_secs(secs as u64), mode));
+                self.notifier
+                    .info("quriCapture", &format!("{secs}초 뒤에 {}", mode.pending_notice()));
             }
             TrayCommand::ToggleClipboard => {
                 self.settings.copy_to_clipboard = !self.settings.copy_to_clipboard;
@@ -1322,6 +1355,7 @@ impl App {
                         1 => CaptureMode::Monitor,
                         2 => CaptureMode::Window,
                         3 => CaptureMode::Repeat,
+                        4 => CaptureMode::ActiveMonitor,
                         _ => CaptureMode::Region,
                     };
                     self.start_capture(mode);
