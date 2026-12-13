@@ -592,6 +592,10 @@ impl Backend {
         self.clipboard.set_image(image, file_uri, x11rb::CURRENT_TIME)
     }
 
+    pub fn set_clipboard_text(&mut self, text: String) -> Result<(), String> {
+        self.clipboard.set_text(text, x11rb::CURRENT_TIME)
+    }
+
     /// X11 에는 대응물이 없다. 자세한 사정은 `Ui::set_square_corners` 에 있다.
     pub fn set_square_corners(&mut self, _window: WindowId) {}
 

@@ -34,6 +34,7 @@ pub enum Icon {
     Mosaic,
     Blur,
     Crop,
+    Ocr,
     RotateLeft,
     RotateRight,
     Undo,
@@ -184,6 +185,27 @@ pub fn draw(pm: &mut Pixmap, fonts: &SharedFonts, icon: Icon, box_: SkRect, colo
             w::line(pm, l, b - o, r - o, b - o, color, sw);
             w::line(pm, r - o, t + o, r - o, b, color, sw);
             w::line(pm, l + o, t + o, r, t + o, color, sw);
+        }
+
+        // 텍스트 추출(OCR) — 네 모서리 프레임 안에 글줄 셋.
+        Icon::Ocr => {
+            let c = (iw.min(ih) * 0.28).max(2.0);
+            // 왼위 · 오른위 · 왼아래 · 오른아래 꺾쇠
+            w::line(pm, l, t, l + c, t, color, sw);
+            w::line(pm, l, t, l, t + c, color, sw);
+            w::line(pm, r - c, t, r, t, color, sw);
+            w::line(pm, r, t, r, t + c, color, sw);
+            w::line(pm, l, b - c, l, b, color, sw);
+            w::line(pm, l, b, l + c, b, color, sw);
+            w::line(pm, r, b - c, r, b, color, sw);
+            w::line(pm, r - c, b, r, b, color, sw);
+            // 안쪽 글줄(위·가운데·아래 — 마지막 줄은 조금 짧게)
+            let tx0 = l + iw * 0.22;
+            let tx1 = r - iw * 0.22;
+            let tx_short = l + iw * 0.60;
+            w::line(pm, tx0, t + ih * 0.32, tx1, t + ih * 0.32, color, sw);
+            w::line(pm, tx0, cy, tx1, cy, color, sw);
+            w::line(pm, tx0, b - ih * 0.32, tx_short, b - ih * 0.32, color, sw);
         }
 
         // 반원 호 + 끝에 방향 꺾쇠.

@@ -16,6 +16,7 @@ use tiny_skia::Rect as SkRect;
 use crate::canvas::{Canvas, ViewState, ZOOM_MAX, ZOOM_MIN};
 use crate::icons::{self, Icon};
 use crate::document::{Document, Point, Shape, ShapeKind};
+use crate::ocr_panel::{OcrPanel, PanelAction};
 
 pub const MAX_TABS: usize = 8;
 
@@ -169,6 +170,7 @@ pub enum Tool {
     Mosaic,
     Blur,
     Crop,
+    Ocr,
 }
 
 impl Tool {
@@ -191,6 +193,7 @@ impl Tool {
             Tool::Mosaic => "mosaic",
             Tool::Blur => "blur",
             Tool::Crop => "crop",
+            Tool::Ocr => "ocr",
         }
     }
 
@@ -229,6 +232,7 @@ impl Tool {
             }
             Tool::Ellipse | Tool::FilledEllipse => Some("Shift 정원 · Ctrl 중심에서"),
             Tool::Line | Tool::Arrow => Some("Shift 45° 단위 · Ctrl 중심에서"),
+            Tool::Ocr => Some("글자가 있는 영역을 드래그하세요"),
             _ => None,
         }
     }
@@ -280,6 +284,7 @@ impl Tool {
             Tool::Mosaic => "모자이크",
             Tool::Blur => "블러",
             Tool::Crop => "자르기",
+            Tool::Ocr => "텍스트 추출",
         }
     }
     fn accel(self) -> &'static str {
@@ -289,6 +294,7 @@ impl Tool {
             Tool::Line => "L", Tool::Arrow => "A", Tool::Pen => "P",
             Tool::Highlighter => "H", Tool::Text => "T", Tool::Number => "N",
             Tool::Mosaic => "M", Tool::Blur => "B", Tool::Crop => "C",
+            Tool::Ocr => "O",
         }
     }
     fn icon(self) -> Icon {
@@ -307,11 +313,12 @@ impl Tool {
             Tool::Mosaic => Icon::Mosaic,
             Tool::Blur => Icon::Blur,
             Tool::Crop => Icon::Crop,
+            Tool::Ocr => Icon::Ocr,
         }
     }
 }
 
-const TOOLS: [Tool; 14] = [
+const TOOLS: [Tool; 15] = [
     Tool::Select,
     // 테두리와 채우기를 나란히 둔다. 떨어뜨려 놓으면 둘이 같은 도형의
     // 두 모습이라는 것이 안 보인다.
@@ -319,7 +326,7 @@ const TOOLS: [Tool; 14] = [
     Tool::Ellipse, Tool::FilledEllipse,
     Tool::Line, Tool::Arrow,
     Tool::Pen, Tool::Highlighter, Tool::Text, Tool::Number, Tool::Mosaic,
-    Tool::Blur, Tool::Crop,
+    Tool::Blur, Tool::Crop, Tool::Ocr,
 ];
 
 /// 툴바에 놓이는 것. 도구 외에 바로 실행되는 동작도 섞여 있다.
@@ -376,6 +383,10 @@ struct Tab {
 /// 편집 창이 호스트에 요청하는 것.
 pub enum Request {
     Copy(CpuImage),
+    /// OCR 로 뽑아낸 글자를 클립보드에 올린다.
+    CopyText(String),
+    /// 지정 영역의 그림을 작업 스레드에서 OCR 처리하도록 넘긴다.
+    ExtractText { id: u64, image: CpuImage },
     Save(CpuImage),
     SaveAs(CpuImage),
     /// 편집 창에서 바꾼 값 중 다음에도 쓰여야 하는 것 (굵기 · 팔레트 ·
@@ -428,6 +439,12 @@ pub struct EditorWindow {
     resizing: Option<(usize, usize)>,
     /// 자르기 영역을 끌고 있다.
     cropping: Option<(Point, Point)>,
+    /// 텍스트 추출(OCR) 영역을 끌고 있다.
+    ocr_selecting: Option<(Point, Point)>,
+    /// 오른쪽에 붙어 열리는 텍스트 추출 결과 패널.
+    ocr_panel: Option<OcrPanel>,
+    /// OCR 요청 일련번호. 늦게 도착한 이전 결과를 가르는 데 쓴다.
+    ocr_seq: u64,
     /// 가운데 버튼으로 화면을 끌고 있다.
     panning: Option<(f32, f32)>,
     /// 스크롤바 손잡이를 끌고 있다 — (가로인가, 손잡이 안에서 잡은 자리).
@@ -517,6 +534,9 @@ impl EditorWindow {
             moving: None,
             resizing: None,
             cropping: None,
+            ocr_selecting: None,
+            ocr_panel: None,
+            ocr_seq: 0,
             panning: None,
             sb_drag: None,
             drag: None,
@@ -538,6 +558,7 @@ impl EditorWindow {
                 Some(i) => {
                     qc_debug!("탭이 꽉 차 편집하지 않은 탭 하나를 닫습니다");
                     self.tabs.remove(i);
+                    self.adjust_ocr_region_after_remove(i);
                     if self.active > i { self.active -= 1; }
                 }
                 None => {
@@ -550,6 +571,7 @@ impl EditorWindow {
                         return Err("탭이 꽉 찼습니다".into());
                     }
                     self.tabs.remove(0);
+                    self.adjust_ocr_region_after_remove(0);
                     self.active = self.active.saturating_sub(1);
                 }
             }
@@ -576,14 +598,74 @@ impl EditorWindow {
         self.window
     }
 
+    fn ocr_panel_width(&self) -> f32 {
+        let vw = self.size.0 as f32;
+        let max_w = (vw - theme::px(180.0)).max(0.0);
+        theme::px(320.0).min(vw * 0.45).max(theme::px(220.0)).min(max_w)
+    }
+
+    fn ocr_panel_area(&self) -> Option<SkRect> {
+        self.ocr_panel.as_ref()?;
+        let pw = self.ocr_panel_width();
+        if pw < 40.0 {
+            return None;
+        }
+        let top = self.top_offset();
+        let h = (self.size.1 as f32 - status_h() - top).max(1.0);
+        Some(w::rect(self.size.0 as f32 - pw, top, pw, h))
+    }
+
     fn canvas_area(&self) -> Rect {
         let top = self.top_offset();
+        let right = match self.ocr_panel_area() {
+            Some(p) => p.left().round() as i32,
+            None => self.size.0 as i32,
+        };
         Rect::new(
             0,
             top as i32,
-            self.size.0 as i32,
+            right.max(1),
             (self.size.1 as f32 - status_h()) as i32,
         )
+    }
+
+    fn close_ocr_panel(&mut self) {
+        if self.ocr_panel.take().is_some() {
+            self.clamp_pan();
+            self.status = "텍스트 추출 패널을 닫았습니다".into();
+        }
+    }
+
+    fn adjust_ocr_region_after_remove(&mut self, removed: usize) {
+        if let Some(p) = &mut self.ocr_panel {
+            p.source_region = match p.source_region {
+                Some((t, _)) if t == removed => None,
+                Some((t, r)) if t > removed => Some((t - 1, r)),
+                other => other,
+            };
+        }
+    }
+
+    /// 작업 스레드에서 끝난 텍스트 추출 결과를 패널에 반영한다.
+    pub fn on_ocr_result(&mut self, ui: &mut Ui, id: u64, result: Result<String, String>) {
+        let Some(panel) = &mut self.ocr_panel else { return };
+        if panel.request_id != id {
+            return; // 이미 더 새 영역을 뽑았으므로 이전 결과는 버린다
+        }
+        match &result {
+            Ok(text) if text.is_empty() => {
+                self.status = "선택한 영역에서 글자를 찾지 못했습니다".into();
+            }
+            Ok(text) => {
+                let chars = text.chars().filter(|c| !c.is_whitespace()).count();
+                self.status = format!("텍스트 추출 완료 ({chars}자 · Ctrl+C 로 복사)");
+            }
+            Err(_) => {
+                self.status = "텍스트를 추출하지 못했습니다".into();
+            }
+        }
+        panel.set_result(result);
+        self.redraw(ui);
     }
 
     /// 캔버스가 시작하는 높이. 위에 쌓이는 줄의 합이다 — 제목 표시줄은 늘
@@ -629,6 +711,8 @@ impl EditorWindow {
             || self.moving.is_some()
             || self.resizing.is_some()
             || self.cropping.is_some()
+            || self.ocr_selecting.is_some()
+            || self.ocr_panel.as_ref().is_some_and(OcrPanel::is_dragging)
             || self.panning.is_some()
             || self.sb_drag.is_some()
             || self.pressed.is_some()
@@ -757,14 +841,36 @@ impl EditorWindow {
             return;
         }
 
-        // 가장자리에 올라와 있으면 커서로 알려 준다.
+        let area = self.canvas_area();
+        let in_canvas = x >= area.left as f32
+            && x < area.right as f32
+            && y >= area.top as f32
+            && y < area.bottom as f32;
+
+        // 가장자리에 올라와 있으면 크기 조절 커서, 영역 선택 도구로 캔버스 위에
+        // 있으면 십자 커서로 알려 준다.
         if !self.busy() {
-            let c = self.edge_at(ui, x, y).map_or(Cursor::Default, Edge::cursor);
+            let c = self.edge_at(ui, x, y).map(Edge::cursor).unwrap_or_else(|| {
+                if in_canvas && matches!(self.tool, Tool::Crop | Tool::Ocr) {
+                    Cursor::Crosshair
+                } else {
+                    Cursor::Default
+                }
+            });
             ui.set_cursor(self.window, c);
         }
 
-        let area = self.canvas_area();
-        let in_canvas = y >= area.top as f32 && y < area.bottom as f32;
+        // 텍스트 추출 패널에서 텍스트 선택이나 스크롤바를 끄는 중
+        if self.ocr_panel.as_ref().is_some_and(OcrPanel::is_dragging) {
+            let changed = self
+                .ocr_panel
+                .as_mut()
+                .is_some_and(|p| p.on_mouse_move(&self.fonts, x, y));
+            if changed {
+                self.redraw(ui);
+            }
+            return;
+        }
 
         if self.sb_drag.is_some() {
             self.drag_scrollbar(x, y);
@@ -779,6 +885,13 @@ impl EditorWindow {
             }
             self.panning = Some((x, y));
             self.clamp_pan();
+            self.redraw(ui);
+            return;
+        }
+
+        if let Some((a, _)) = self.ocr_selecting {
+            let p = self.canvas_point(x, y);
+            self.ocr_selecting = Some((a, p));
             self.redraw(ui);
             return;
         }
@@ -839,6 +952,19 @@ impl EditorWindow {
             return;
         }
 
+        // 텍스트 추출 패널 위 호버 갱신
+        if self.ocr_panel_area().is_some_and(|r| w::hit(r, x, y)) {
+            let had_hover = self.hover.take().is_some();
+            let changed = self
+                .ocr_panel
+                .as_mut()
+                .is_some_and(|p| p.on_mouse_move(&self.fonts, x, y));
+            if had_hover || changed {
+                self.redraw(ui);
+            }
+            return;
+        }
+
         let h = self.hit(x, y);
         // 같은 것 위에서 움직일 때 다시 그리는 것은 **툴팁이 커서를 따라가야
         // 해서**다. 툴팁이 없는 것 위에서는 그릴 이유가 없다 — 제목 표시줄은
@@ -857,9 +983,22 @@ impl EditorWindow {
     }
 
     fn on_wheel(&mut self, ui: &mut Ui, x: f32, y: f32, delta: i32, mods: qc_ui::Modifiers) -> Request {
+        if self.ocr_panel_area().is_some_and(|r| w::hit(r, x, y)) {
+            if let Some(panel) = &mut self.ocr_panel {
+                panel.on_wheel(delta);
+            }
+            self.redraw(ui);
+            return Request::None;
+        }
         let area = self.canvas_area();
-        let in_canvas = y >= area.top as f32 && y < area.bottom as f32;
+        let in_canvas = x >= area.left as f32
+            && x < area.right as f32
+            && y >= area.top as f32
+            && y < area.bottom as f32;
         if !in_canvas {
+            if y >= area.top as f32 {
+                return Request::None;
+            }
             // 툴바 위에서 휠을 돌리면 굵기가 바뀐다. 슬라이더를 정확히
             // 집지 않아도 되는 빠른 길이다.
             self.set_thickness(self.thickness + delta as f32);
@@ -893,7 +1032,11 @@ impl EditorWindow {
     ) -> Request {
         let _ = mods;
         let area = self.canvas_area();
-        let in_canvas = y >= area.top as f32 && y < area.bottom as f32;
+        let in_panel = self.ocr_panel_area().is_some_and(|r| w::hit(r, x, y));
+        let in_canvas = x >= area.left as f32
+            && x < area.right as f32
+            && y >= area.top as f32
+            && y < area.bottom as f32;
 
         // 가장자리가 **무엇보다 먼저다.** 띠가 캔버스와 툴바 위에 겹쳐 있어서
         // 뒤로 밀면 영영 잡히지 않는다.
@@ -914,6 +1057,19 @@ impl EditorWindow {
                 self.pressed = None;
                 return Request::None;
             }
+        }
+
+        // 텍스트 추출 패널 클릭 처리
+        if in_panel {
+            if button == MouseButton::Left {
+                self.commit_text();
+                let fonts = self.fonts.clone();
+                if let Some(panel) = &mut self.ocr_panel {
+                    let _ = panel.on_mouse_down(&fonts, x, y);
+                }
+                self.redraw(ui);
+            }
+            return Request::None;
         }
 
         // 스크롤바가 먼저다. 캔버스 위에 떠 있으니 그림 그리기에 먹히면
@@ -1014,12 +1170,18 @@ impl EditorWindow {
 
         // 캔버스
         self.commit_text();
+        if let Some(panel) = &mut self.ocr_panel {
+            panel.focused = false;
+        }
         let p = self.canvas_point(x, y);
         let origin = (0.0, area.top as f32);
 
         match self.tool {
             Tool::Crop => {
                 self.cropping = Some((p, p));
+            }
+            Tool::Ocr => {
+                self.ocr_selecting = Some((p, p));
             }
             Tool::Select => {
                 let Some(t) = self.tabs.get_mut(self.active) else { return Request::None };
@@ -1107,6 +1269,34 @@ impl EditorWindow {
             return Request::None;
         }
 
+        // 텍스트 추출 패널 클릭·선택 확정
+        if self.ocr_panel.as_ref().is_some_and(OcrPanel::is_dragging) {
+            let action = self
+                .ocr_panel
+                .as_mut()
+                .map(|p| p.on_mouse_up(x, y))
+                .unwrap_or(PanelAction::None);
+            match action {
+                PanelAction::CopyText(text) => {
+                    if let Some(p) = &mut self.ocr_panel {
+                        p.set_notice("클립보드에 복사했습니다");
+                    }
+                    self.status = "추출한 텍스트를 클립보드에 복사했습니다".into();
+                    self.redraw(ui);
+                    return Request::CopyText(text);
+                }
+                PanelAction::Close => {
+                    self.close_ocr_panel();
+                    self.redraw(ui);
+                    return Request::None;
+                }
+                PanelAction::None => {
+                    self.redraw(ui);
+                    return Request::None;
+                }
+            }
+        }
+
         // 툴바 클릭 확정
         if let Some(pressed) = self.pressed.take() {
             let up = self.hit(x, y);
@@ -1158,6 +1348,33 @@ impl EditorWindow {
             }
             self.redraw(ui);
         }
+
+        if let Some((a, b)) = self.ocr_selecting.take() {
+            let r = Rect::from_points(a.x as i32, a.y as i32, b.x as i32, b.y as i32);
+            let extracted = self.tab().and_then(|t| {
+                let vis = t.canvas.effective_crop(&t.doc);
+                let clipped = r.intersect(&vis);
+                if clipped.width() < 4 || clipped.height() < 4 {
+                    return None;
+                }
+                let img = t.canvas.crop_source(clipped);
+                img.is_valid().then_some((clipped, img))
+            });
+            if let Some((region, image)) = extracted {
+                self.ocr_seq += 1;
+                let id = self.ocr_seq;
+                let active = self.active;
+                match &mut self.ocr_panel {
+                    Some(p) => p.set_loading(id, active, region),
+                    None => self.ocr_panel = Some(OcrPanel::loading(id, active, region)),
+                }
+                self.clamp_pan();
+                self.status = "텍스트를 추출하는 중…".into();
+                self.redraw(ui);
+                return Request::ExtractText { id, image };
+            }
+            self.redraw(ui);
+        }
         Request::None
     }
 
@@ -1192,6 +1409,7 @@ impl EditorWindow {
         self.drafting = None;
         self.draft_anchor = None;
         self.cropping = None;
+        self.ocr_selecting = None;
         if self.moving.take().is_some() || self.resizing.take().is_some() {
             if let Some(t) = self.tabs.get_mut(self.active) {
                 t.doc.end_interactive();
@@ -1493,7 +1711,30 @@ impl EditorWindow {
             let r = match (key, ch) {
                 (_, Some('z')) => { self.undo(); Request::None }
                 (_, Some('y')) => { self.redo(); Request::None }
-                (_, Some('c')) => self.request_copy(),
+                (_, Some('a')) if self.ocr_panel.as_ref().is_some_and(|p| p.focused) => {
+                    if let Some(p) = &mut self.ocr_panel {
+                        p.select_all();
+                    }
+                    Request::None
+                }
+                (_, Some('c')) => {
+                    // 텍스트 추출 패널이 활성화되어 있거나 일부 텍스트를 골라 둔
+                    // 상태에서는 이미지 대신 추출한 텍스트를 복사한다.
+                    let ocr_text = self
+                        .ocr_panel
+                        .as_ref()
+                        .filter(|p| p.focused || p.has_selection())
+                        .and_then(|p| p.text_to_copy());
+                    if let Some(text) = ocr_text {
+                        if let Some(p) = &mut self.ocr_panel {
+                            p.set_notice("클립보드에 복사했습니다");
+                        }
+                        self.status = "추출한 텍스트를 클립보드에 복사했습니다".into();
+                        Request::CopyText(text)
+                    } else {
+                        self.request_copy()
+                    }
+                }
                 (_, Some('s')) if shift => self.request_save_as(),
                 (_, Some('s')) => self.request_save(),
                 (_, Some('w')) => self.close_tab(ui, self.active),
@@ -1512,15 +1753,43 @@ impl EditorWindow {
 
         match key {
             Key::Escape => {
-                // 고른 것이 있으면 해제, 없으면 탭을 닫는다.
-                let had = self.tab().and_then(|t| t.view.selected).is_some() || self.drafting.is_some();
-                self.cancel_drafting();
-                if had {
-                    if let Some(t) = self.tabs.get_mut(self.active) {
-                        t.view.selected = None;
-                    }
+                // 텍스트 추출 드래그 → 패널 → 추출 도구 → 고른 도형 → 탭 닫기 순으로 푼다.
+                if self.ocr_selecting.is_some() {
+                    self.cancel_drafting();
+                } else if self.ocr_panel.is_some() {
+                    self.close_ocr_panel();
+                } else if self.tool == Tool::Ocr {
+                    self.set_tool(Tool::Select);
                 } else {
-                    return self.close_tab(ui, self.active);
+                    let had = self.tab().and_then(|t| t.view.selected).is_some() || self.drafting.is_some();
+                    self.cancel_drafting();
+                    if had {
+                        if let Some(t) = self.tabs.get_mut(self.active) {
+                            t.view.selected = None;
+                        }
+                    } else {
+                        return self.close_tab(ui, self.active);
+                    }
+                }
+            }
+            Key::Up if self.ocr_panel.as_ref().is_some_and(|p| p.focused) => {
+                if let Some(p) = &mut self.ocr_panel {
+                    p.scroll_by(-theme::px(36.0));
+                }
+            }
+            Key::Down if self.ocr_panel.as_ref().is_some_and(|p| p.focused) => {
+                if let Some(p) = &mut self.ocr_panel {
+                    p.scroll_by(theme::px(36.0));
+                }
+            }
+            Key::PageUp if self.ocr_panel.as_ref().is_some_and(|p| p.focused) => {
+                if let Some(p) = &mut self.ocr_panel {
+                    p.scroll_by(-theme::px(180.0));
+                }
+            }
+            Key::PageDown if self.ocr_panel.as_ref().is_some_and(|p| p.focused) => {
+                if let Some(p) = &mut self.ocr_panel {
+                    p.scroll_by(theme::px(180.0));
                 }
             }
             Key::Delete | Key::Backspace => {
@@ -1547,6 +1816,7 @@ impl EditorWindow {
                 Some('m') => self.set_tool(Tool::Mosaic),
                 Some('b') => self.set_tool(Tool::Blur),
                 Some('c') => self.set_tool(Tool::Crop),
+                Some('o') => self.set_tool(Tool::Ocr),
                 // 색 — 숫자 키로 견본 칸을 고른다.
                 Some(d @ '1'..='8') => {
                     let i = (d as u8 - b'1') as usize;
@@ -1758,6 +2028,11 @@ impl EditorWindow {
             t.view.selected = None;
             t.canvas.fit(&t.doc, &mut t.view, cw, ch, false);
         }
+        if let Some(p) = &mut self.ocr_panel {
+            if p.source_region.is_some_and(|(tab, _)| tab == self.active) {
+                p.source_region = None;
+            }
+        }
         self.status = format!("{}° 돌렸습니다", if delta > 0 { "시계 90" } else { "반시계 90" });
     }
 
@@ -1820,6 +2095,7 @@ impl EditorWindow {
             }
         }
         self.tabs.remove(index);
+        self.adjust_ocr_region_after_remove(index);
         if self.active >= self.tabs.len() {
             self.active = self.tabs.len().saturating_sub(1);
         }
@@ -2036,6 +2312,15 @@ impl EditorWindow {
             let crop_preview = self.cropping.map(|(a, b)| {
                 Rect::from_points(a.x as i32, a.y as i32, b.x as i32, b.y as i32)
             });
+            let ocr_preview = self.ocr_selecting.map(|(a, b)| {
+                Rect::from_points(a.x as i32, a.y as i32, b.x as i32, b.y as i32)
+            });
+            let ocr_highlight = self
+                .ocr_panel
+                .as_ref()
+                .and_then(|p| p.source_region)
+                .filter(|(tab, _)| *tab == active)
+                .map(|(_, r)| r);
             let draft = self.drafting.clone();
             if let Some(t) = self.tabs.get(active) {
                 t.canvas.render(
@@ -2046,6 +2331,8 @@ impl EditorWindow {
                     &self.fonts,
                     draft.as_ref(),
                     crop_preview,
+                    ocr_preview,
+                    ocr_highlight,
                 );
             }
         }
@@ -2062,6 +2349,14 @@ impl EditorWindow {
 
         // 캔버스 위에 얹는다 — 그림에 가려지면 안 된다.
         self.draw_scrollbars(&mut pm);
+
+        // 텍스트 추출 결과 패널(열려 있을 때만 오른쪽에 도킹)
+        if let Some(panel_rect) = self.ocr_panel_area() {
+            let fonts = self.fonts.clone();
+            if let Some(panel) = &mut self.ocr_panel {
+                panel.draw(&mut pm, &fonts, panel_rect);
+            }
+        }
 
         self.draw_status(&mut pm, vh, vw);
 

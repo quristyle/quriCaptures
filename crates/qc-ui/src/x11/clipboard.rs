@@ -57,6 +57,8 @@ pub struct Clipboard {
     window: Window,
     /// 지금 들고 있는 그림. 없으면 주인이 아니다.
     image: Option<CpuImage>,
+    /// 지금 들고 있는 텍스트(OCR 결과 복사 등).
+    text: Option<String>,
     /// 파일로도 저장했으면 그 경로 — 파일 관리자에 붙여 넣기용.
     file_uri: Option<String>,
     /// 형식별로 구운 결과. 요청이 올 때 굽고 그 뒤로는 재사용한다.
@@ -90,6 +92,7 @@ impl Clipboard {
             x11,
             window,
             image: None,
+            text: None,
             file_uri: None,
             cache: HashMap::new(),
             incr: Vec::new(),
@@ -115,6 +118,7 @@ impl Clipboard {
             return Err("빈 이미지는 클립보드에 넣을 수 없습니다".into());
         }
         self.image = Some(image);
+        self.text = None;
         self.file_uri = file_uri;
         self.cache.clear();
         self.incr.clear();
@@ -140,6 +144,37 @@ impl Clipboard {
         }
         self.owned_at = time;
         qc_debug!("클립보드 주인이 되었습니다 (t={time})");
+        Ok(())
+    }
+
+    /// 텍스트를 클립보드에 올린다. OCR 결과 복사 등에 쓴다.
+    pub fn set_text(&mut self, text: String, time: Timestamp) -> Result<(), String> {
+        self.image = None;
+        self.file_uri = None;
+        self.text = Some(text);
+        self.cache.clear();
+        self.incr.clear();
+
+        let time = if time == 0 { self.server_time() } else { time };
+        self.x11
+            .conn
+            .set_selection_owner(self.window, self.x11.atoms.CLIPBOARD, time)
+            .map_err(|e| format!("클립보드 주인이 되지 못했습니다: {e}"))?;
+        let _ = self.x11.conn.flush();
+
+        let owner = self
+            .x11
+            .conn
+            .get_selection_owner(self.x11.atoms.CLIPBOARD)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.owner);
+        if owner != Some(self.window) {
+            self.text = None;
+            return Err("클립보드 주인이 되지 못했습니다 (다른 프로그램이 먼저 가져갔습니다)".into());
+        }
+        self.owned_at = time;
+        qc_debug!("텍스트 클립보드 주인이 되었습니다 (t={time})");
         Ok(())
     }
 
@@ -178,6 +213,12 @@ impl Clipboard {
             v.push(a.image_bmp);
             v.push(a.image_jpeg);
         }
+        if self.text.is_some() {
+            v.push(a.UTF8_STRING);
+            v.push(a.text_plain_utf8);
+            v.push(a.text_plain);
+            v.push(AtomEnum::STRING.into());
+        }
         if self.file_uri.is_some() {
             v.push(a.text_uri_list);
         }
@@ -192,6 +233,12 @@ impl Clipboard {
         let a = self.x11.atoms;
         let bytes = if target == a.text_uri_list {
             self.file_uri.as_ref().map(|u| u.as_bytes().to_vec())
+        } else if target == a.UTF8_STRING
+            || target == a.text_plain_utf8
+            || target == a.text_plain
+            || target == u32::from(AtomEnum::STRING)
+        {
+            self.text.as_ref().map(|t| t.as_bytes().to_vec())
         } else {
             let image = self.image.as_ref()?;
             let format = if target == a.image_png || target == a.png_upper {
@@ -248,6 +295,7 @@ impl Clipboard {
         // 수십 MB를 아무도 안 쓰는 채로 쥐고 있을 이유가 없다.
         qc_debug!("클립보드 주인 자리를 넘겼습니다");
         self.image = None;
+        self.text = None;
         self.file_uri = None;
         self.cache.clear();
         self.incr.clear();
@@ -419,7 +467,7 @@ impl Clipboard {
     /// 관리자 노릇을 하므로 대개 살아남지만, 관리자가 없는 환경에서는
     /// 정말로 없어진다 — 그건 구조상 어쩔 수 없다.
     pub fn save_to_manager(&mut self) {
-        if self.image.is_none() {
+        if self.image.is_none() && self.text.is_none() {
             return;
         }
         let owner = self
@@ -431,12 +479,16 @@ impl Clipboard {
             .map(|r| r.owner)
             .unwrap_or(0);
         if owner == 0 {
-            qc_info!("클립보드 관리자가 없어 복사해 둔 그림은 프로그램을 끄면 사라집니다");
+            qc_info!("클립보드 관리자가 없어 복사해 둔 내용은 프로그램을 끄면 사라집니다");
             return;
         }
 
         // 관리자에게 "이 형식들을 저장해 달라"고 부탁한다.
-        let list = [self.x11.atoms.image_png, self.x11.atoms.image_bmp];
+        let list: Vec<Atom> = if self.image.is_some() {
+            vec![self.x11.atoms.image_png, self.x11.atoms.image_bmp]
+        } else {
+            vec![self.x11.atoms.UTF8_STRING, self.x11.atoms.text_plain_utf8]
+        };
         let _ = self.x11.conn.change_property32(
             PropMode::REPLACE,
             self.window,

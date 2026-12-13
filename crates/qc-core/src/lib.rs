@@ -14,6 +14,7 @@ pub mod io;
 pub mod app;
 pub mod ipc;
 pub mod net;
+pub mod ocr;
 pub mod render;
 
 // ---------------------------------------------------------------------------

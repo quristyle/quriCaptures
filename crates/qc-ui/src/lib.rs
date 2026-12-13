@@ -324,6 +324,11 @@ impl Ui {
         self.inner.set_clipboard_image(image, file_uri)
     }
 
+    /// 텍스트를 클립보드에 올린다. 추출한 글자 복사 등에 쓴다.
+    pub fn set_clipboard_text(&mut self, text: String) -> Result<(), String> {
+        self.inner.set_clipboard_text(text)
+    }
+
     /// 모서리를 깎지 말라고 이른다. **Windows 에서만 뜻이 있다.**
     ///
     /// Windows 11 은 장식을 뺀 창까지 모서리를 둥글게 깎아 준다. 창 안을

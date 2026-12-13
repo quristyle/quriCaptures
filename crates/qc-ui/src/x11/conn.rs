@@ -76,6 +76,7 @@ x11rb::atom_manager! {
         image_webp: b"image/webp",
         text_uri_list: b"text/uri-list",
         text_plain_utf8: b"text/plain;charset=utf-8",
+        text_plain: b"text/plain",
         png_upper: b"PNG",
 
         // --- 우리 것 ---

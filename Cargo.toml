@@ -127,6 +127,11 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Dwm",             # 창의 실제 경계 (그림자 여백 빼기)
     "Win32_UI_HiDpi",                 # 모니터별 DPI
     "Foundation",                     # WinRT 의 TypedEventHandler 들
+    "Foundation_Collections",         # WinRT IVectorView (OCR 줄·언어 목록)
+    "Globalization",                  # WinRT Language (OCR 언어 선택)
+    "Graphics_Imaging",               # WinRT SoftwareBitmap (OCR 입력)
+    "Media_Ocr",                      # Windows 기본 OCR 엔진
+    "Storage_Streams",                # WinRT DataWriter / IBuffer
 ] }
 
 # 셋 다 상주 프로그램이라 크기와 기동 시간이 그대로 체감된다.

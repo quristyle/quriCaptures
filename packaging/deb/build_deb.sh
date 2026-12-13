@@ -207,6 +207,7 @@ Maintainer: $MAINTAINER
 Installed-Size: $INSTALLED_SIZE
 Depends: $DEPENDS
 Recommends: zenity
+Suggests: tesseract-ocr, tesseract-ocr-kor
 Description: 주석까지 되는 가벼운 화면 캡처 ($DISTRO_TAG)
  트레이에 상주하며 전역 단축키로 영역·모니터·창을 캡처한다. 캡처한 그림에
  도형·텍스트·모자이크 주석을 넣는 편집 창과, 화면에 띄워 두는 핀 기능이

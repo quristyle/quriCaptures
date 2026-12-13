@@ -696,6 +696,29 @@ impl Backend {
         }
     }
 
+    /// UTF-16LE(`CF_UNICODETEXT`) 로 텍스트를 클립보드에 올린다.
+    ///
+    /// Windows 의 메모장·편집기들이 CRLF 를 기대하므로 `\n` 을 `\r\n` 으로
+    /// 맞춰 넣는다.
+    pub fn set_clipboard_text(&mut self, text: String) -> Result<(), String> {
+        let crlf = text.replace("\r\n", "\n").replace('\n', "\r\n");
+        let utf16: Vec<u16> = crlf.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = unsafe {
+            std::slice::from_raw_parts(utf16.as_ptr() as *const u8, utf16.len() * 2)
+        };
+
+        unsafe {
+            OpenClipboard(HWND::default()).map_err(|e| format!("클립보드를 열지 못했습니다: {e}"))?;
+            let result = (|| -> Result<(), String> {
+                EmptyClipboard().map_err(|e| e.to_string())?;
+                put_clipboard(CF_UNICODETEXT_FORMAT, bytes)?;
+                Ok(())
+            })();
+            let _ = CloseClipboard();
+            result
+        }
+    }
+
     /// Windows 11 에게 모서리를 깎지 말라고 이른다. 그 아래 판에서는 조용히
     /// 실패한다 — Windows 10 은 애초에 깎지 않으므로 결과가 같다.
     ///
@@ -755,6 +778,7 @@ impl Backend {
 }
 
 const CF_DIB_FORMAT: u32 = 8; // CF_DIB
+const CF_UNICODETEXT_FORMAT: u32 = 13; // CF_UNICODETEXT
 
 /// 바이트를 전역 메모리에 옮겨 클립보드에 건다. 성공하면 소유권이 OS로 간다.
 unsafe fn put_clipboard(format: u32, bytes: &[u8]) -> Result<(), String> {

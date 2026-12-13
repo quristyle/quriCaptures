@@ -72,6 +72,15 @@ impl Canvas {
         (self.source.width, self.source.height)
     }
 
+    /// 회전이 반영된 원본 그림에서 지정 영역을 잘라낸다.
+    ///
+    /// OCR 이 주석(빨간 테두리·화살표 등)에 방해받지 않도록 원본 픽셀에서
+    /// 바로 뽑는다.
+    pub fn crop_source(&self, region: Rect) -> CpuImage {
+        let bounds = Rect::from_xywh(0, 0, self.source.width as i32, self.source.height as i32);
+        self.source.crop(region.intersect(&bounds))
+    }
+
     /// 잘라낸 뒤의 보이는 크기.
     pub fn visible_size(&self, doc: &Document) -> (u32, u32) {
         let c = self.effective_crop(doc);
@@ -144,6 +153,8 @@ impl Canvas {
         fonts: &SharedFonts,
         preview: Option<&Shape>,
         crop_preview: Option<Rect>,
+        ocr_preview: Option<Rect>,
+        ocr_highlight: Option<Rect>,
     ) {
         // 캔버스 바깥은 바둑판으로 — "여기는 그림이 아니다"가 보여야 한다.
         draw_checkerboard(target, area);
@@ -203,6 +214,43 @@ impl Canvas {
                 (r.top() - 23.0).max(area.top as f32 + 3.0),
                 theme::font_size(), false, theme::text(),
             );
+        }
+
+        // 텍스트 추출(OCR) 영역 선택 중 미리보기 — 자르기와 한눈에 구분되도록
+        // 초록 테두리와 "텍스트 추출" 꼬리표를 쓴다.
+        if let Some(c) = ocr_preview {
+            let (cx, cy) = self.image_to_view(view, Point::new(c.left as f32, c.top as f32));
+            let r = w::rect(
+                cx + origin.0,
+                cy + origin.1,
+                c.width() as f32 * view.zoom,
+                c.height() as f32 * view.zoom,
+            );
+            dim_outside(target, area, r);
+            w::stroke_rect(target, r, theme::window_hint_border(), 1.8);
+            let label = format!("텍스트 추출  {} × {}", c.width(), c.height());
+            let tw = fonts.measure(&label, theme::font_size(), false);
+            w::fill_rect(
+                target,
+                w::rect(r.left(), (r.top() - 24.0).max(area.top as f32 + 2.0), tw + 12.0, 20.0),
+                theme::rgba(0x12, 0x14, 0x17, 0xE6),
+            );
+            fonts.draw_top_left(
+                target, &label, r.left() + 6.0,
+                (r.top() - 23.0).max(area.top as f32 + 3.0),
+                theme::font_size(), false, theme::window_hint_border(),
+            );
+        } else if let Some(c) = ocr_highlight {
+            // 추출 결과가 열려 있는 동안 원본의 어느 영역에서 뽑았는지 옅게 표시한다.
+            let (cx, cy) = self.image_to_view(view, Point::new(c.left as f32, c.top as f32));
+            let r = w::rect(
+                cx + origin.0,
+                cy + origin.1,
+                c.width() as f32 * view.zoom,
+                c.height() as f32 * view.zoom,
+            );
+            w::fill_rect(target, r, theme::with_alpha(theme::window_hint_border(), 0.10));
+            w::stroke_rect(target, r, theme::window_hint_border(), 1.5);
         }
     }
 

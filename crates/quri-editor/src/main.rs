@@ -14,6 +14,7 @@ mod colorpicker;
 mod document;
 mod icons;
 mod host;
+mod ocr_panel;
 mod window;
 
 use std::process::ExitCode;

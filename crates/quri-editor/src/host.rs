@@ -41,6 +41,11 @@ use qc_ui::{dialogs, Event, Ui};
 
 use crate::window::{EditorWindow, Request};
 
+struct OcrOutcome {
+    id: u64,
+    result: Result<String, String>,
+}
+
 pub struct Host {
     ui: Ui,
     fonts: SharedFonts,
@@ -48,6 +53,8 @@ pub struct Host {
     window: Option<EditorWindow>,
     saves: SaveQueue,
     save_rx: std::sync::mpsc::Receiver<qc_core::io::save_queue::SaveResult>,
+    ocr_tx: std::sync::mpsc::Sender<OcrOutcome>,
+    ocr_rx: std::sync::mpsc::Receiver<OcrOutcome>,
     ipc: Server,
     waker: Waker,
     /// 캡처가 「잠깐 비켜 달라」고 해서 숨은 상태인가.
@@ -73,6 +80,7 @@ impl Host {
             let _ = save_tx.send(r);
             save_waker.wake();
         })));
+        let (ocr_tx, ocr_rx) = std::sync::mpsc::channel();
 
         let ipc_waker = waker.clone();
         let ipc = Server::bind_with_waker(
@@ -87,6 +95,8 @@ impl Host {
             window: None,
             saves,
             save_rx,
+            ocr_tx,
+            ocr_rx,
             ipc,
             waker,
             hidden_for_capture: false,
@@ -137,6 +147,7 @@ impl Host {
             // 2. 다른 스레드에서 온 것들
             self.drain_ipc();
             self.drain_saves();
+            self.drain_ocr();
             if !self.running {
                 break;
             }
@@ -183,6 +194,23 @@ impl Host {
                     qc_warn!("클립보드에 넣지 못했습니다: {e}");
                     self.alert("복사하지 못했습니다", &e);
                 }
+            }
+
+            Request::CopyText(text) => {
+                if let Err(e) = self.ui.set_clipboard_text(text) {
+                    qc_warn!("텍스트를 클립보드에 넣지 못했습니다: {e}");
+                    self.alert("복사하지 못했습니다", &e);
+                }
+            }
+
+            Request::ExtractText { id, image } => {
+                let tx = self.ocr_tx.clone();
+                let waker = self.waker.clone();
+                std::thread::spawn(move || {
+                    let result = qc_core::ocr::recognize(&image);
+                    let _ = tx.send(OcrOutcome { id, result });
+                    waker.wake();
+                });
             }
 
             Request::Save(image) => {
@@ -356,6 +384,19 @@ impl Host {
                     "저장하지 못했습니다",
                     &format!("{}\n{e}", paths::shrink_tilde(&r.path)),
                 ),
+            }
+        }
+    }
+
+    fn drain_ocr(&mut self) {
+        while let Ok(outcome) = self.ocr_rx.try_recv() {
+            match &outcome.result {
+                Ok(t) => qc_info!("텍스트 추출 완료 ({}자)", t.chars().count()),
+                Err(e) => qc_warn!("텍스트 추출 실패: {e}"),
+            }
+            let ui = &mut self.ui;
+            if let Some(w) = &mut self.window {
+                w.on_ocr_result(ui, outcome.id, outcome.result);
             }
         }
     }
