@@ -201,8 +201,14 @@ jobs:
         # --version 은 창을 열지 않으므로 X 없이도 돈다. 이것이 통하면
         # /usr/bin 링크로 실행했을 때 형제를 제대로 찾는다는 뜻이다
         # (current_exe() 가 /proc/self/exe 를 읽어 링크를 따라간다).
+        #
+        # 러너 이미지에 박힌 apt 목록은 오래돼 있어, 미러에서 빠진 옛 버전을
+        # 받으려다 404 로 떨어진다 (v1.3.0 이 이걸로 멈췄다). 목록을 먼저
+        # 새로 고치고, 이 검사와 상관없는 Recommends(zenity → gstreamer …)는
+        # 받지 않는다 — 받을 것이 줄면 미러에 기댈 일도 준다.
         run: |
-          sudo apt-get install -y ./dist/quricapture_*_ubuntu24_amd64.deb
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ./dist/quricapture_*_ubuntu24_amd64.deb
           quriCapture --version
           quriEditor --version
           test -x /usr/lib/quricapture/quriWatchdog
