@@ -4,7 +4,7 @@
 단축키 글자(`Super` / `Win`)와 파일 경로만 다르다.
 
 - 설계와 그 이유: [ARCHITECTURE.md](ARCHITECTURE.md)
-- 빌드와 배포: [저장소 README](../README.md)
+- 빌드와 배포: [BUILD.md](BUILD.md)
 - 확인한 환경: **Ubuntu 24.04 · GNOME 46 · X11 세션** · **Windows 11**
 
 > 이 문서는 우분투 판의 사용 설명서로 시작했다. C++ 판을 걷어내고 Rust 한
@@ -509,7 +509,7 @@ xdg-desktop-portal을 거치므로 **평소에 보던 그 파일 선택 창**이
 
 ## 빌드와 배포
 
-[저장소 README](../README.md) 로 옮겼다. 두 OS 에서 명령이 같고, 시스템
+[BUILD.md](BUILD.md) 로 옮겼다. 두 OS 에서 명령이 같고, 시스템
 개발 패키지도 SDK 도 필요 없다.
 
 ```bash
