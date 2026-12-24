@@ -89,6 +89,13 @@ impl CaptureMode {
     }
 }
 
+/// 한/영 전환의 단축키 번호. [`CaptureMode`] 가 1~5 를 쓰므로 그 다음이다.
+///
+/// 캡처 모드가 아니라 모드 열거형에 끼워 넣을 자리가 없다 — 끼우면
+/// `from_hotkey_id` 가 캡처가 아닌 것을 캡처라고 돌려주게 된다. 번호만
+/// 따로 둔다.
+pub const HOTKEY_HANGUL: HotkeyId = 6;
+
 /// 트레이에서 들어오는 요청.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TrayCommand {

@@ -104,6 +104,8 @@ enum Id {
     HotkeyMonitor,
     HotkeyWindow,
     HotkeyRepeat,
+    /// 한/영 전환. 캡처가 아니지만 같은 키 공간을 쓰므로 같은 탭에 있다.
+    HotkeyHangul,
     RecommendHotkeys,
     OpenConfigFile,
     /// 깃허브에 새 버전이 있는지 물어본다.
@@ -506,6 +508,7 @@ impl SettingsWindow {
             Id::HotkeyMonitor => self.draft.hotkey_monitor = hk,
             Id::HotkeyWindow => self.draft.hotkey_window = hk,
             Id::HotkeyRepeat => self.draft.hotkey_repeat = hk,
+            Id::HotkeyHangul => self.draft.hotkey_hangul = hk,
             _ => return,
         }
         let dups = self.draft.duplicate_hotkeys();
@@ -522,6 +525,7 @@ impl SettingsWindow {
             Id::HotkeyMonitor => self.draft.hotkey_monitor,
             Id::HotkeyWindow => self.draft.hotkey_window,
             Id::HotkeyRepeat => self.draft.hotkey_repeat,
+            Id::HotkeyHangul => self.draft.hotkey_hangul,
             _ => Hotkey::none(),
         }
     }
@@ -649,14 +653,19 @@ impl SettingsWindow {
                     off.into()
                 };
             }
-            Id::HotkeyRegion | Id::HotkeyMonitor | Id::HotkeyWindow | Id::HotkeyRepeat => {
+            Id::HotkeyRegion
+            | Id::HotkeyMonitor
+            | Id::HotkeyWindow
+            | Id::HotkeyRepeat
+            | Id::HotkeyHangul => {
                 self.capturing = Some(id);
                 self.focus = None;
                 self.note = "누를 조합을 입력하세요 (Backspace 지우기 · Esc 취소)".into();
             }
             Id::RecommendHotkeys => {
                 self.draft.apply_recommended_hotkeys();
-                self.note = "Super+Shift 계열로 되돌렸습니다 (가로채기도 켰습니다)".into();
+                self.note =
+                    "기본값으로 되돌렸습니다 — Super+Shift 계열 · 한/영 Shift+Space · 가로채기 켬".into();
             }
             Id::Ok => return self.apply(),
             Id::Cancel => {
@@ -880,6 +889,30 @@ impl SettingsWindow {
                 }
                 self.button(&mut pm, fonts, Id::RecommendHotkeys,
                     w::rect(col1, hk_top, half, row()), "추천 기본값 (Super+Shift)", false);
+
+                // 한/영 전환은 **캡처가 아니다.** 위 넷과 한 줄 띄우고 설명을
+                // 붙여 둔다 — 붙여 놓으면 "이것도 찍는 것"으로 읽힌다.
+                y += section_gap() - theme::px(6.0);
+                self.label(&mut pm, fonts, "한/영 전환", y);
+                let hangul = self.draft.hotkey_hangul;
+                let text = if self.capturing == Some(Id::HotkeyHangul) {
+                    "조합을 누르세요…".to_string()
+                } else if hangul.enabled() {
+                    hangul.format()
+                } else {
+                    "사용 안 함".to_string()
+                };
+                self.hotkey_field(&mut pm, fonts, Id::HotkeyHangul,
+                    w::rect(fx, y, half, row()), &text);
+                // 안내는 두 줄로 나눈다. `hint` 는 접지도 줄이지도 않아서
+                // 한 줄에 다 적으면 창 밖으로 흘러 나간다.
+                y += row() + theme::px(4.0);
+                self.hint(&mut pm, fonts, fx, y,
+                    "켜져 있는 동안 그 조합은 어디서나 한/영 전환이 됩니다 — 띄어쓰기로 가지 않습니다.");
+                y += theme::px(18.0);
+                self.hint(&mut pm, fonts, fx, y,
+                    "쓰지 않으려면 칸을 누르고 Backspace 를 누릅니다.");
+                y += theme::px(18.0);
 
                 // 막힌 조합을 뚫는 방법이 OS 마다 다르다. 스위치는 하나지만
                 // 켰을 때 벌어지는 일이 달라서, 라벨과 안내도 갈라 적는다.

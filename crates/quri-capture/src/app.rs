@@ -41,7 +41,7 @@ use crate::overlay::{Overlay, OverlayResult};
 use crate::pin::{PinAction, PinBoard};
 use crate::settings_window::{SettingsAction, SettingsWindow};
 use qc_core::common::Waker;
-use qc_ui::{Hotkeys, Notifier, Tray, TrayEvent};
+use qc_ui::{Hotkeys, Ime, Notifier, Tray, TrayEvent};
 
 /// 캡처한 영역에 잠깐 보여 주는 테두리가 떠 있는 시간.
 const BORDER_FLASH_MS: u64 = 350;
@@ -66,6 +66,10 @@ pub struct App {
     save_results: Receiver<qc_core::io::save_queue::SaveResult>,
     notifier: Notifier,
     hotkeys: Hotkeys,
+    /// 한/영 전환 키를 흘려 넣는 자리. 단축키가 꺼져 있으면 한 번도
+    /// 쓰이지 않지만, 만들어 두는 값이 싸다(X11 쪽도 연결 하나를 빌려
+    /// 들 뿐 배열은 처음 누를 때 읽는다).
+    ime: Ime,
     waker: Waker,
     ipc: Option<Server>,
 
@@ -122,6 +126,7 @@ impl App {
 
         let notifier = Notifier::new(settings.mute_notifications);
         let hotkeys = Hotkeys::new(&ui);
+        let ime = Ime::new(&ui);
 
         let ipc_waker = waker.clone();
         let ipc = match Server::bind_with_waker(
@@ -146,6 +151,7 @@ impl App {
             save_results,
             notifier,
             hotkeys,
+            ime,
             waker,
             ipc,
             tray: None,
@@ -260,6 +266,7 @@ impl App {
             (CaptureMode::Monitor.hotkey_id(), self.settings.hotkey_monitor),
             (CaptureMode::Window.hotkey_id(), self.settings.hotkey_window),
             (CaptureMode::Repeat.hotkey_id(), self.settings.hotkey_repeat),
+            (menu::HOTKEY_HANGUL, self.settings.hotkey_hangul),
         ]
     }
 
@@ -278,6 +285,9 @@ impl App {
         let results = self.hotkeys.register(&list);
 
         let label = |id: qc_ui::HotkeyId| {
+            if id == menu::HOTKEY_HANGUL {
+                return "한/영 전환";
+            }
             CaptureMode::from_hotkey_id(id).map(|m| m.label()).unwrap_or("")
         };
         let failed: Vec<String> = results
@@ -874,11 +884,8 @@ impl App {
             // 전역 단축키. 창에 매이지 않은 키는 창 층이 루트 창 이름으로
             // 올려 준다 — 우리 창 중 어느 것도 아니면 그쪽이다.
             Event::KeyDown { window, .. } if !self.owns_window(window) => {
-                if let Some(mode) =
-                    self.hotkeys.handle_event(&event).and_then(CaptureMode::from_hotkey_id)
-                {
-                    qc_debug!("단축키 → {}", mode.label());
-                    self.start_capture(mode);
+                if let Some(id) = self.hotkeys.handle_event(&event) {
+                    self.on_hotkey(id);
                 }
                 return;
             }
@@ -1083,6 +1090,7 @@ impl App {
             || new_settings.hotkey_monitor != self.settings.hotkey_monitor
             || new_settings.hotkey_window != self.settings.hotkey_window
             || new_settings.hotkey_repeat != self.settings.hotkey_repeat
+            || new_settings.hotkey_hangul != self.settings.hotkey_hangul
             || new_settings.grab_desktop_hotkeys != self.settings.grab_desktop_hotkeys;
 
         self.settings = new_settings;
@@ -1147,10 +1155,28 @@ impl App {
     /// `WM_HOTKEY` 로 오는 길(Windows). 우분투에서는 언제나 비어 있다 —
     /// 그쪽 단축키는 보통 키 이벤트로 와서 `on_ui_event` 가 받는다.
     fn drain_hotkeys(&mut self) {
-        while let Some(mode) = self.hotkeys.poll().and_then(CaptureMode::from_hotkey_id) {
-            qc_debug!("단축키 → {}", mode.label());
-            self.start_capture(mode);
+        while let Some(id) = self.hotkeys.poll() {
+            self.on_hotkey(id);
         }
+    }
+
+    /// 단축키 번호 하나를 할 일로 옮긴다. 들어오는 길이 둘이라(OS 마다
+    /// 다르다 — `qc_ui::hotkey` 머리말) 받는 자리도 둘인데, **무엇을 할지는
+    /// 여기 한 곳에만 적는다.**
+    fn on_hotkey(&mut self, id: qc_ui::HotkeyId) {
+        if id == menu::HOTKEY_HANGUL {
+            qc_debug!("단축키 → 한/영 전환");
+            if let Err(e) = self.ime.toggle_hangul() {
+                // 알림은 띄우지 않는다. 전환은 글을 쓰는 도중에 누르는
+                // 것이라, 안 될 때마다 풍선이 뜨면 그쪽이 더 방해가 된다.
+                // 로그에는 남으므로 `--doctor` 가 읽어 준다.
+                qc_warn!("한/영 전환 실패: {e}");
+            }
+            return;
+        }
+        let Some(mode) = CaptureMode::from_hotkey_id(id) else { return };
+        qc_debug!("단축키 → {}", mode.label());
+        self.start_capture(mode);
     }
 
     /// 트레이 클릭과 메뉴 선택을 할 일로 옮긴다.

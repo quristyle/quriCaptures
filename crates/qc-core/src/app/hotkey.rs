@@ -146,6 +146,9 @@ pub mod keysym {
     pub const SUPER_R: u32 = 0xFFEC;
     pub const DELETE: u32 = 0xFFFF;
     pub const SPACE: u32 = 0x0020;
+    /// 한/영 전환 키(`XK_Hangul`). 단축키 **조합**으로 쓰는 키가 아니라,
+    /// 전환을 일으키려고 우리가 **흘려 넣는** 키다(`qc_ui::ime`).
+    pub const HANGUL: u32 = 0xFF31;
 }
 
 /// 수식 키 자체인지. 단축키 입력 칸에서 Shift만 눌렀을 때 그걸 키로 잡으면
@@ -180,6 +183,7 @@ pub fn keysym_name(sym: u32) -> String {
         keysym::DOWN => return "Down".into(),
         keysym::PRINT => return "Print".into(),
         keysym::MENU => return "Menu".into(),
+        keysym::HANGUL => return "Hangul".into(),
         _ => {}
     }
     if (keysym::F1..=keysym::F24).contains(&sym) {
@@ -220,6 +224,7 @@ pub fn keysym_from_name(name: &str) -> Option<u32> {
         "down" => keysym::DOWN,
         "print" | "printscreen" | "prtsc" | "sysreq" => keysym::PRINT,
         "menu" => keysym::MENU,
+        "hangul" | "hanyeong" => keysym::HANGUL,
         _ => {
             if let Some(rest) = lower.strip_prefix('f') {
                 if let Ok(n) = rest.parse::<u32>() {
@@ -274,6 +279,16 @@ pub const DEFAULT_MONITOR: Hotkey = Hotkey::new(MOD_SUPER | MOD_SHIFT, b'f' as u
 pub const DEFAULT_WINDOW: Hotkey = Hotkey::new(MOD_SUPER | MOD_SHIFT, b'a' as u32);
 pub const DEFAULT_REPEAT: Hotkey = Hotkey::new(MOD_SUPER | MOD_SHIFT, b'd' as u32);
 
+/// 한/영 전환. 위 넷과 달리 **우리가 쓰는 조합이 아니라 통째로 삼키는
+/// 조합이다** — 켜져 있으면 글을 쓰다 Shift+Space 를 눌러도 띄어쓰기가
+/// 아니라 한/영 전환이 된다.
+///
+/// 그래도 기본으로 켠다. 한/영 키가 없는 101 키 배열에서 Shift+Space 로
+/// 전환하는 것이 국내에서는 사실상 관례이고, 그 하나 때문에 상주 프로그램을
+/// 따로 띄우던 자리를 대신하려고 넣은 기능이라 꺼 두면 있는 줄도 모른다.
+/// 원하지 않으면 설정 창의 그 칸에서 Backspace 로 지우면 된다.
+pub const DEFAULT_HANGUL: Hotkey = Hotkey::new(MOD_SHIFT, keysym::SPACE);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +306,16 @@ mod tests {
         let hk = Hotkey::parse("<Shift><Super>s").unwrap();
         assert_eq!(hk, DEFAULT_REGION);
         assert_eq!(hk.to_gnome(), "<Shift><Super>s");
+    }
+
+    #[test]
+    fn hangul_roundtrip() {
+        // 전환 키 자체를 단축키 칸에서 누르는 사람이 있다. 0xFF31 로 보이면
+        // 무슨 키인지 알 수 없으므로 이름을 준다.
+        assert_eq!(keysym_name(keysym::HANGUL), "Hangul");
+        assert_eq!(keysym_from_name("Hangul"), Some(keysym::HANGUL));
+        assert_eq!(DEFAULT_HANGUL.format(), "Shift+Space");
+        assert_eq!(Hotkey::parse("Shift+Space"), Some(DEFAULT_HANGUL));
     }
 
     #[test]

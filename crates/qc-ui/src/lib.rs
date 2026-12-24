@@ -45,11 +45,13 @@ mod backend;
 
 pub mod dialogs;
 pub mod hotkey;
+pub mod ime;
 pub mod notify;
 pub mod tray;
 
 pub use event::{Event, Key, Modifiers, MouseButton, WindowId};
 pub use hotkey::{HotkeyId, Hotkeys, Registration};
+pub use ime::Ime;
 pub use notify::{Level, Notifier};
 pub use tray::{Tray, TrayEvent, TrayItem, TrayModel, DOUBLE_CLICK};
 

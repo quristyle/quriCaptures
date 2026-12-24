@@ -180,6 +180,18 @@ pub struct Settings {
     pub hotkey_window: Hotkey,
     #[serde(with = "hotkey_serde")]
     pub hotkey_repeat: Hotkey,
+
+    /// 한/영 전환. 누르면 입력기에 전환 키를 흘려 넣는다(`qc_ui::ime`).
+    ///
+    /// 캡처와 아무 상관이 없는데 여기 있는 이유는, 쓰는 사람에게는 **같은
+    /// 자리**이기 때문이다 — 상주하면서 전역 키를 쥐는 프로그램이 이미
+    /// 하나 떠 있는데 한/영 때문에 또 하나를 띄울 까닭이 없다.
+    ///
+    /// **기본값은 Shift+Space 로 켜져 있다**(`hotkey::DEFAULT_HANGUL`).
+    /// 켜져 있는 동안 그 조합은 전역에서 삼켜진다 — 띄어쓰기로 가지 않는다.
+    /// 끄려면 설정 창의 그 칸에서 Backspace 를 누른다.
+    #[serde(with = "hotkey_serde")]
+    pub hotkey_hangul: Hotkey,
 }
 
 impl Default for Settings {
@@ -218,6 +230,7 @@ impl Default for Settings {
             hotkey_monitor: hotkey::DEFAULT_MONITOR,
             hotkey_window: hotkey::DEFAULT_WINDOW,
             hotkey_repeat: hotkey::DEFAULT_REPEAT,
+            hotkey_hangul: hotkey::DEFAULT_HANGUL,
         }
     }
 }
@@ -333,16 +346,23 @@ impl Settings {
         self.hotkey_monitor = hotkey::DEFAULT_MONITOR;
         self.hotkey_window = hotkey::DEFAULT_WINDOW;
         self.hotkey_repeat = hotkey::DEFAULT_REPEAT;
+        self.hotkey_hangul = hotkey::DEFAULT_HANGUL;
         self.grab_desktop_hotkeys = true;
     }
 
-    /// 네 단축키를 한 줄로. 등록 결과를 로그에 적을 때 쓴다.
-    pub fn hotkeys(&self) -> [(&'static str, Hotkey); 4] {
+    /// 단축키를 한 줄로. 등록 결과를 로그에 적을 때, 서로 겹치는지 볼 때,
+    /// 데스크톱에서 가져올 것을 고를 때 쓴다.
+    ///
+    /// 한/영 전환이 끝에 붙는다. 캡처가 아니지만 **같은 키 공간을 쓰므로**
+    /// 겹침 검사와 가져오기에서 빠지면 안 된다 — 영역 선택과 같은 조합을
+    /// 넣어 놓고 왜 하나가 안 먹는지 찾게 된다.
+    pub fn hotkeys(&self) -> [(&'static str, Hotkey); 5] {
         [
             ("영역 선택", self.hotkey_region),
             ("모니터 전체", self.hotkey_monitor),
             ("활성 창", self.hotkey_window),
             ("직전 영역 다시", self.hotkey_repeat),
+            ("한/영 전환", self.hotkey_hangul),
         ]
     }
 
@@ -586,6 +606,34 @@ mod tests {
         let back: EditorPrefs = serde_json::from_str(&json).unwrap();
         assert_eq!(back.stroke_thickness, Some(12.0));
         assert!(back.palette.is_none());
+    }
+
+    #[test]
+    fn hangul_is_on_by_default_and_roundtrips() {
+        let s = Settings::default();
+        assert_eq!(s.hotkey_hangul, hotkey::DEFAULT_HANGUL);
+
+        // 이 항목이 없던 판의 설정 파일을 읽어도 기본값이 들어온다 —
+        // 올려 쓰는 사람도 따로 켜지 않고 바로 쓸 수 있어야 한다.
+        let older: Settings = serde_json::from_str("{\"jpeg_quality\": 90}").unwrap();
+        assert_eq!(older.hotkey_hangul, hotkey::DEFAULT_HANGUL);
+
+        let text = serde_json::to_string_pretty(&s).unwrap();
+        assert!(text.contains("\"hotkey_hangul\": \"Shift+Space\""), "{text}");
+        let back: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.hotkey_hangul, hotkey::DEFAULT_HANGUL);
+
+        // 빈 글자는 「사용 안 함」이다. 끈 상태가 파일에 그대로 남아야
+        // 다음에 뜰 때 기본값이 되살아나지 않는다.
+        let off: Settings = serde_json::from_str(r#"{"hotkey_hangul": ""}"#).unwrap();
+        assert!(!off.hotkey_hangul.enabled());
+    }
+
+    #[test]
+    fn hangul_joins_duplicate_detection() {
+        // 한/영에 영역 선택과 같은 조합을 넣으면 둘 중 하나만 먹는다.
+        let s = Settings { hotkey_hangul: hotkey::DEFAULT_REGION, ..Default::default() };
+        assert_eq!(s.duplicate_hotkeys().len(), 1);
     }
 
     #[test]
