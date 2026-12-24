@@ -1209,6 +1209,24 @@ impl SettingsWindow {
             y += theme::px(18.0);
         }
 
+        // 배포 사이트는 **언제나 보인다.** 전에는 「새 버전을 찾았다」일
+        // 때만 나왔는데, 정작 이 줄이 필요한 사람은 확인이 **안 되는**
+        // 사람이다 — 사내망·방화벽·프록시에서 깃허브 API 가 막히면 상태가
+        // 「아직 확인하지 않았습니다」나 「실패했습니다」에서 멈추고, 그
+        // 상태에서는 받으러 갈 길이 화면에 하나도 없었다.
+        //
+        // 주소를 글자로도 적는다. 브라우저가 안 열리는 자리(원격 세션,
+        // 기본 브라우저가 없는 설치)에서는 눈으로 읽어 옮겨 적어야 한다.
+        y += theme::px(6.0);
+        self.label(pm, fonts, "받는 곳", y);
+        text(pm, fx, y, update::DOWNLOAD_PAGE.trim_start_matches("https://"), false);
+        self.button(pm, fonts, Id::DownloadPage, w::rect(col1, y, half, row()),
+            "직접 다운로드 받기", false);
+        y += row() + theme::px(4.0);
+        self.hint(pm, fonts, fx, y - sc,
+            "확인이 막히는 환경에서는 이 주소에서 새 버전을 보고 직접 받습니다.");
+        y += theme::px(18.0);
+
         // 새것을 찾았을 때만 나오는 줄.
         if let Phase::Found(rel) = &phase {
             y += theme::px(6.0);
@@ -1222,7 +1240,9 @@ impl SettingsWindow {
                 self.button(pm, fonts, Id::InstallUpdate, w::rect(fx, y, half, row()),
                     &format!("내려받아 바꾸기 ({:.1} MB)", mb(size)), true);
             }
-            self.button(pm, fonts, Id::DownloadPage, w::rect(col1, y, half, row()), "직접 다운로드 받기", false);
+            // 「직접 다운로드 받기」는 위 「받는 곳」 줄에 늘 있다. 여기에
+            // 또 그리면 같은 Id 가 컨트롤 목록에 두 번 들어가 hover 가
+            // 엉뚱한 자리에 붙는다.
             y += row() + row_gap();
         }
 
