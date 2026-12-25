@@ -178,6 +178,47 @@ impl CpuImage {
         }
     }
 
+    /// 그림이 **완전히 검은가.** 캡처가 조용히 실패했는지 가리는 데 쓴다.
+    ///
+    /// 캡처가 실패하는 모양은 둘이다 — 오류를 돌려주거나, 성공했다며
+    /// **검정 한 장**을 주거나. 앞쪽은 폴백이 받아 주지만 뒤쪽은 그대로
+    /// 사용자에게 간다. 실제로 그렇게 나갔다(`win/dxgi.rs` 머리말).
+    /// 그래서 받은 그림을 한 번 의심해 보는 자리를 둔다.
+    ///
+    /// 알파는 보지 않는다. 창 캡처에서 모서리가 투명하게 오는 일이 있는데
+    /// 그것은 검은 그림이 아니다.
+    ///
+    /// 먼저 듬성듬성 찍어 본다. 그림 대부분은 첫 몇 점에서 바로 "검지
+    /// 않다" 가 나오므로, 8MB 를 전부 훑는 것은 정말 검을 때뿐이다.
+    pub fn is_blank(&self) -> bool {
+        if !self.is_valid() {
+            return true;
+        }
+        const STEP: usize = 32;
+        let mut y = 0usize;
+        while y < self.height as usize {
+            let row = self.row(y as u32);
+            let mut x = 0usize;
+            while x < self.width as usize {
+                let i = x * 4;
+                if row[i] | row[i + 1] | row[i + 2] != 0 {
+                    return false;
+                }
+                x += STEP;
+            }
+            y += STEP;
+        }
+        // 표본이 전부 검었다. 이제야 전부 훑는다.
+        for y in 0..self.height {
+            for px in self.row(y).chunks_exact(4) {
+                if px[0] | px[1] | px[2] != 0 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// 알파를 전부 불투명으로. 창 캡처에서 모서리 투명도를 버릴 때 쓴다.
     pub fn force_opaque(&mut self) {
         for y in 0..self.height {
@@ -265,5 +306,39 @@ impl BackendKind {
             BackendKind::DxgiDupl => "DXGI 중복화",
             BackendKind::Gdi => "GDI",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blank_image_is_blank() {
+        assert!(CpuImage::new(1920, 1080).is_blank());
+    }
+
+    /// **표본 사이에 찍힌 한 점**도 놓치지 않아야 한다. 32픽셀 간격으로
+    /// 훑다가 못 보고 지나치면 멀쩡한 그림을 "캡처 실패" 로 버린다.
+    #[test]
+    fn one_lit_pixel_between_samples_is_not_blank() {
+        let mut img = CpuImage::new(100, 100);
+        let i = 7 * (img.stride as usize) + 13 * 4;
+        img.pixels[i + 1] = 1; // 초록 1 — 눈에도 안 보일 값
+        assert!(!img.is_blank());
+    }
+
+    /// 알파만 채워진 그림은 검은 그림이다. 창 캡처가 모서리를 투명하게
+    /// 주는 일이 있어 알파는 보지 않는다.
+    #[test]
+    fn alpha_alone_does_not_count() {
+        let mut img = CpuImage::new(8, 8);
+        img.force_opaque();
+        assert!(img.is_blank());
+    }
+
+    #[test]
+    fn empty_image_counts_as_blank() {
+        assert!(CpuImage::new(0, 0).is_blank());
     }
 }

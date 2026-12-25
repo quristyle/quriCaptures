@@ -543,6 +543,18 @@ impl App {
     ///   원본이 먼저 들어가 있는 것은 체크를 켠 사람이 바란 일이다.
     /// - **히스토리에는 찍은 그대로**가 남는다.
     fn deliver(&mut self, image: CpuImage, rect: Rect, label: String) {
+        // **검은 그림은 말해 준다.** 캡처 층이 백엔드를 차례로 내려가며
+        // 다 해 본 끝이라 여기서 더 할 일은 없지만, 아무 말 없이 새까만
+        // 파일을 쥐어 주면 받는 사람은 프로그램이 고장 난 줄 안다.
+        // 보호된 화면(DRM)·꺼진 모니터·잠금 화면이 그렇게 나온다.
+        if image.is_blank() {
+            qc_warn!("내보내는 그림이 전부 검습니다 ({label})");
+            self.notifier.warn(
+                "캡처가 검게 나왔습니다",
+                "보호된 화면(DRM)이거나 모니터가 꺼져 있을 수 있습니다",
+            );
+        }
+
         let mut to_editor = false;
         if self.settings.open_editor {
             match editor_client::open_image(&image, &label, self.settings.stroke_smoothing) {

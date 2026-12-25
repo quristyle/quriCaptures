@@ -17,6 +17,20 @@
 //! 멈춰 있으면 `DXGI_ERROR_WAIT_TIMEOUT` 만 돌아오고, 그 상태로 포기하면
 //! "가만히 있는 화면은 못 찍는다" 가 된다. 그래서 몇 번 더 묻는다. 데스크톱
 //! 중복화를 처음 쓸 때 거의 모두가 걸리는 자리다.
+//!
+//! ## 성공했다고 그림이 있는 것은 아니다
+//!
+//! 여기서 한 번 더 걸린다. **포인터만 움직여도** `AcquireNextFrame` 은
+//! 성공한다 — 마우스 자리는 바뀌었으니 "새 프레임" 이 맞다. 그런데 그
+//! 프레임이 들고 오는 텍스처에는 **데스크톱 그림이 들어 있지 않다.**
+//! 그대로 내려받으면 새까만 한 장이 나온다.
+//!
+//! 가리는 값은 `LastPresentTime` 이다. 0 이면 화면은 그대로이고 포인터만
+//! 바뀐 프레임이라는 뜻이라, 돌려주고 다시 묻는다.
+//!
+//! 실제로 이것 때문에 "창 하나를 찍은 뒤로 화면 전체가 새까맣게 나온다" 는
+//! 신고가 있었다. WGC 가 거절한 창 하나가 중복화로 내려보냈고, 중복화는
+//! 첫 호출에서 바로 포인터 프레임을 집어 검정 한 장을 돌려줬다.
 
 use windows::core::Interface;
 use windows::Win32::Foundation::E_ACCESSDENIED;
@@ -105,6 +119,16 @@ impl Duplication {
                 Err(e) => return Err(format!("프레임을 받지 못했습니다: {e}")),
             }
 
+            // 포인터만 바뀐 프레임이면 그림이 없다. **돌려주고** 다시 묻는다
+            // — 안 돌려주면 다음 `AcquireNextFrame` 이 영영 실패한다.
+            if info.LastPresentTime == 0 {
+                unsafe {
+                    let _ = self.dupl.ReleaseFrame();
+                }
+                qc_debug!("중복화: 포인터만 바뀐 프레임이라 건너뜁니다");
+                continue;
+            }
+
             let got = resource.and_then(|r| r.cast::<ID3D11Texture2D>().ok());
             let result = match got {
                 Some(tex) => d3d.download(&tex),
@@ -125,7 +149,7 @@ impl Duplication {
             }
             return result;
         }
-        Err(format!("화면({})이 바뀌지 않아 프레임을 받지 못했습니다", self.bounds))
+        Err(format!("화면({})이 바뀌지 않아 그림이 든 프레임을 받지 못했습니다", self.bounds))
     }
 }
 

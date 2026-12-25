@@ -27,6 +27,10 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
     D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 
 use qc_core::image::CpuImage;
@@ -35,8 +39,8 @@ use qc_core::qc_warn;
 pub struct D3d {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
-    /// 다시 쓰는 스테이징 텍스처. 크기가 맞으면 그대로 쓴다.
-    staging: Option<(ID3D11Texture2D, u32, u32)>,
+    /// 다시 쓰는 스테이징 텍스처. 크기와 형식이 맞으면 그대로 쓴다.
+    staging: Option<(ID3D11Texture2D, u32, u32, DXGI_FORMAT)>,
 }
 
 impl D3d {
@@ -92,6 +96,16 @@ impl D3d {
             return Err("빈 텍스처입니다".into());
         }
 
+        // **형식을 먼저 가린다.** 아래 복사는 한 점이 4바이트라고 믿고
+        // 줄 단위로 옮긴다. HDR 을 켠 모니터의 중복화는 한 점이 8바이트인
+        // `R16G16B16A16_FLOAT` 를 주는데, 그대로 옮기면 줄이 반씩 밀려
+        // **알아볼 수 없는 그림**이 나온다. 오류가 아니라 쓰레기라서 더
+        // 나쁘다 — 폴백도 안 걸린다.
+        //
+        // 모르는 형식이면 여기서 접는다. 부르는 쪽이 다음 백엔드로
+        // 내려가고, GDI 는 어떤 화면이든 8비트로 내려 준다.
+        let order = Channels::of(desc.Format)?;
+
         let staging = self.staging_for(&desc)?;
         unsafe {
             self.context.CopyResource(&staging, src);
@@ -104,9 +118,14 @@ impl D3d {
                 .map_err(|e| format!("스테이징 텍스처를 매핑하지 못했습니다: {e}"))?;
         }
 
+        let row = (w as usize) * 4;
+        if (map.RowPitch as usize) < row {
+            unsafe { self.context.Unmap(&staging, 0) };
+            return Err(format!("줄 간격이 모자랍니다 ({} < {row})", map.RowPitch));
+        }
+
         let mut image = CpuImage::new(w, h);
         unsafe {
-            let row = (w as usize) * 4;
             for y in 0..h as usize {
                 let src_row = (map.pData as *const u8).add(y * map.RowPitch as usize);
                 let dst = image.row_mut(y as u32);
@@ -115,16 +134,23 @@ impl D3d {
             self.context.Unmap(&staging, 0);
         }
 
-        // GPU 가 주는 것은 BGRA 다. 알파 자리는 믿을 수 없어서 255 로 채운다
-        // (WGC 는 쓰지 않는 창 바깥을 0 으로 두는 일이 있다).
-        image.bgrx_to_rgba_in_place();
+        // 알파 자리는 어느 쪽이든 믿을 수 없어서 255 로 채운다 (WGC 는
+        // 쓰지 않는 창 바깥을 0 으로 두는 일이 있다).
+        match order {
+            Channels::Bgra => image.bgrx_to_rgba_in_place(),
+            Channels::Rgba => image.force_opaque(),
+        }
         Ok(image)
     }
 
     /// 그 크기에 맞는 스테이징 텍스처. 크기가 같으면 쓰던 것을 그대로.
+    ///
+    /// **형식도 같아야 한다.** `CopyResource` 는 크기와 형식이 둘 다 맞아야
+    /// 복사하고, 어긋나면 조용히 아무 일도 하지 않는다 — 그러면 전에 받은
+    /// 그림이나 0 이 그대로 내려온다.
     fn staging_for(&mut self, desc: &D3D11_TEXTURE2D_DESC) -> Result<ID3D11Texture2D, String> {
-        if let Some((tex, w, h)) = &self.staging {
-            if *w == desc.Width && *h == desc.Height {
+        if let Some((tex, w, h, f)) = &self.staging {
+            if *w == desc.Width && *h == desc.Height && *f == desc.Format {
                 return Ok(tex.clone());
             }
         }
@@ -152,7 +178,29 @@ impl D3d {
                 .map_err(|e| format!("스테이징 텍스처를 만들지 못했습니다: {e}"))?;
         }
         let tex = tex.ok_or("스테이징 텍스처가 비었습니다")?;
-        self.staging = Some((tex.clone(), desc.Width, desc.Height));
+        self.staging = Some((tex.clone(), desc.Width, desc.Height, desc.Format));
         Ok(tex)
+    }
+}
+
+/// 한 점 4바이트 안에서 색이 놓인 차례.
+#[derive(Clone, Copy)]
+enum Channels {
+    Bgra,
+    Rgba,
+}
+
+impl Channels {
+    /// 우리가 그대로 내려받을 수 있는 형식인가. 아니면 왜 안 되는지 적어
+    /// 돌려준다 — 부르는 쪽은 그것을 보고 다음 백엔드로 간다.
+    fn of(format: DXGI_FORMAT) -> Result<Channels, String> {
+        match format {
+            DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => Ok(Channels::Bgra),
+            DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => Ok(Channels::Rgba),
+            other => Err(format!(
+                "이 형식은 그대로 내려받을 수 없습니다 (DXGI 형식 {}) — HDR 화면이면 그렇습니다",
+                other.0
+            )),
+        }
     }
 }

@@ -101,6 +101,13 @@ fn is_cloaked(hwnd: HWND) -> bool {
     ok.is_ok() && cloaked != 0
 }
 
+/// 최소화된 창인가. 최소화된 창은 **화면에 그림이 없고** 좌표도
+/// (-32000,-32000) 으로 치워져 있다 — 모르고 오려 내면 검정 네모가 된다.
+pub fn is_minimized(window: WindowHandle) -> bool {
+    let hwnd = HWND(window.0 as *mut core::ffi::c_void);
+    !hwnd.is_invalid() && unsafe { IsIconic(hwnd).as_bool() }
+}
+
 pub fn describe(window: WindowHandle) -> Option<WindowInfo> {
     describe_hwnd(HWND(window.0 as *mut core::ffi::c_void))
 }

@@ -54,12 +54,25 @@ pub fn capture_monitor(d3d: &mut D3d, hmon: HMONITOR) -> Result<CpuImage, String
     capture_item(d3d, &item)
 }
 
+/// 창 캡처가 안 된 까닭. **둘을 갈라야 한다.**
+///
+/// WGC 는 창을 가린다 — 어떤 창은 대상으로 받아 주지 않고 그 자리에서
+/// `E_INVALIDARG` 를 돌려준다. 그것을 "WGC 가 이 환경에서 안 된다" 로 읽어
+/// WGC 를 접어 버리면, **그 뒤의 화면 캡처가 전부** 다음 백엔드로 내려간다.
+/// 창 하나 때문에 모니터 캡처까지 바뀌는 셈이다.
+pub enum WindowFail {
+    /// 이 창만 거절당했다. 다른 창과 화면은 그대로 WGC 로 찍을 수 있다.
+    Refused(String),
+    /// WGC 자체가 말을 듣지 않는다. 다음 백엔드로 내려갈 자리.
+    Broken(String),
+}
+
 /// 창 하나를 찍는다. **가려진 부분까지 온전히 나온다.**
-pub fn capture_window(d3d: &mut D3d, hwnd: HWND) -> Result<CpuImage, String> {
-    let interop = item_interop()?;
+pub fn capture_window(d3d: &mut D3d, hwnd: HWND) -> Result<CpuImage, WindowFail> {
+    let interop = item_interop().map_err(WindowFail::Broken)?;
     let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd) }
-        .map_err(|e| format!("창을 캡처 대상으로 만들지 못했습니다: {e}"))?;
-    capture_item(d3d, &item)
+        .map_err(|e| WindowFail::Refused(format!("WGC 가 이 창을 대상으로 받지 않습니다: {e}")))?;
+    capture_item(d3d, &item).map_err(WindowFail::Broken)
 }
 
 fn item_interop() -> Result<IGraphicsCaptureItemInterop, String> {
@@ -123,23 +136,32 @@ fn wait_for_frame(
 
     for attempt in 0..TRIES {
         if let Ok(frame) = pool.TryGetNextFrame() {
-            let surface = frame.Surface().map_err(|e| format!("표면을 얻지 못했습니다: {e}"))?;
-            let access: IDirect3DDxgiInterfaceAccess = surface
-                .cast()
-                .map_err(|e| format!("표면에서 DXGI 를 꺼내지 못했습니다: {e}"))?;
-            let texture: ID3D11Texture2D = unsafe { access.GetInterface() }
-                .map_err(|e| format!("텍스처를 꺼내지 못했습니다: {e}"))?;
-
-            let image = d3d.download(&texture)?;
+            let got = frame_to_image(d3d, &frame);
+            // **어느 길로 나가든 닫는다.** 전에는 성공했을 때만 닫았다 —
+            // 중간에 실패하면 프레임을 쥔 채로 빠져나가 풀이 다음 장을
+            // 내주지 못한다.
             let _ = frame.Close();
-            if attempt > 0 {
+            if got.is_ok() && attempt > 0 {
                 qc_debug!("WGC: 첫 프레임까지 약 {}ms", attempt as u64 * SLEEP.as_millis() as u64);
             }
-            return Ok(image);
+            return got;
         }
         std::thread::sleep(SLEEP);
     }
 
     qc_warn!("WGC 가 프레임을 주지 않았습니다 — 다음 백엔드로 갑니다");
     Err("WGC 프레임을 받지 못했습니다".into())
+}
+
+/// 받은 프레임의 표면에서 D3D11 텍스처를 꺼내 CPU 로 내린다.
+fn frame_to_image(
+    d3d: &mut D3d,
+    frame: &windows::Graphics::Capture::Direct3D11CaptureFrame,
+) -> Result<CpuImage, String> {
+    let surface = frame.Surface().map_err(|e| format!("표면을 얻지 못했습니다: {e}"))?;
+    let access: IDirect3DDxgiInterfaceAccess =
+        surface.cast().map_err(|e| format!("표면에서 DXGI 를 꺼내지 못했습니다: {e}"))?;
+    let texture: ID3D11Texture2D =
+        unsafe { access.GetInterface() }.map_err(|e| format!("텍스처를 꺼내지 못했습니다: {e}"))?;
+    d3d.download(&texture)
 }

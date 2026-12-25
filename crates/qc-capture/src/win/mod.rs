@@ -27,7 +27,7 @@ pub mod monitor;
 mod wgc;
 pub mod window_detector;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, HMONITOR, MONITOR_DEFAULTTONEAREST};
@@ -40,19 +40,38 @@ use crate::types::{
     CaptureOptions, CaptureResult, CaptureTarget, MonitorInfo, WindowHandle, WindowInfo,
 };
 
+/// 실패한 백엔드를 **다시 물어보기까지** 기다리는 시간.
+///
+/// 전에는 `bool` 한 칸이었다. 한 번 실패하면 프로세스가 끝날 때까지 다시
+/// 묻지 않았는데, 트레이에 **며칠씩** 떠 있는 프로그램에서 그것은 곧
+/// "한 번 삐끗하면 그날 내내 GDI" 다 — 가속 화면이 검게 나오는 그 GDI.
+///
+/// 그런데 실패는 대개 **지나간다.** UAC 대화상자와 잠금 화면이 떠 있는
+/// 동안, 다른 프로그램이 중복화를 쥐고 있는 동안, 드라이버가 리셋되는
+/// 동안, 원격 세션을 다시 붙이는 동안이 그렇다. 그래서 실패한 **시각**을
+/// 적어 두고 이만큼 지나면 다시 묻는다.
+///
+/// 길이는 두 값 사이의 절충이다. 짧으면 정말 안 되는 환경에서 캡처마다
+/// 500ms 를 버리고, 길면 지나간 고장을 오래 들고 있는다.
+const RETRY_AFTER: Duration = Duration::from_secs(20);
+
 pub struct Imp {
     /// D3D11 장치 한 벌. WGC 와 DXGI 가 함께 쓴다. 못 만들면 `None` —
     /// 그때는 GDI 만 남는다.
     d3d: Option<d3d::D3d>,
     /// WGC 를 쓸 수 있나. 실행할 때 한 번만 묻는다.
     wgc_ok: bool,
-    /// WGC 가 한 번 실패하면 그 뒤로는 묻지 않는다. 실패하는 환경에서는
-    /// 매번 실패하는데, 그때마다 500ms 를 버리는 것은 너무 비싸다.
-    /// (X11 쪽 `shm_broken` 과 같은 판단이다.)
-    wgc_broken: bool,
-    dxgi_broken: bool,
+    /// 마지막으로 실패한 시각. **깃발이 아니라 시각인 까닭은**
+    /// [`RETRY_AFTER`] 에 적어 두었다.
+    wgc_failed: Option<Instant>,
+    dxgi_failed: Option<Instant>,
     monitors: Vec<MonitorInfo>,
     last_capture: Option<Instant>,
+}
+
+/// 그 실패가 아직 "최근" 인가.
+fn still_sore(at: Option<Instant>) -> bool {
+    at.is_some_and(|t| t.elapsed() < RETRY_AFTER)
 }
 
 impl Imp {
@@ -74,8 +93,8 @@ impl Imp {
         Ok(Imp {
             d3d,
             wgc_ok,
-            wgc_broken: false,
-            dxgi_broken: false,
+            wgc_failed: None,
+            dxgi_failed: None,
             monitors: monitor::enumerate(),
             last_capture: None,
         })
@@ -87,6 +106,12 @@ impl Imp {
 
     pub fn refresh_monitors(&mut self) {
         self.monitors = monitor::enumerate();
+        // 화면 구성이 바뀌는 순간은 **WGC 와 중복화가 가장 잘 깨지는
+        // 자리**다(해상도 변경 · 모니터 뽑기 · 원격 세션 재접속). 그래서
+        // 바로 전에 실패했더라도 여기서는 지난 일로 친다 — 지금은 다시
+        // 될 가능성이 크다.
+        self.wgc_failed = None;
+        self.dxgi_failed = None;
     }
 
     /// X11 쪽은 RandR 에 알림을 신청한다. Windows 는 `WM_DISPLAYCHANGE` 가
@@ -133,6 +158,16 @@ impl Imp {
         let (mut image, backend) = self.grab(rect, opts.force_backend)?;
         watch.lap("읽기");
 
+        // 세 백엔드를 다 거치고도 검으면 **그림이 없는 것이다.** 조용히
+        // 넘기면 사용자가 새까만 파일을 받아 들고 왜 그런지 알 길이 없다.
+        let blank = image.is_blank();
+        if blank {
+            qc_warn!(
+                "찍은 그림이 전부 검습니다 ({}) — 보호된 화면(DRM)이거나                  모니터가 꺼져 있거나 잠금 화면일 수 있습니다",
+                backend.name()
+            );
+        }
+
         if opts.include_cursor {
             cursor::composite_cursor(&mut image, (rect.left, rect.top));
             watch.lap("커서");
@@ -143,7 +178,11 @@ impl Imp {
             image,
             rect,
             backend,
-            caveat: caveat_for(backend),
+            caveat: if blank {
+                Some("찍은 그림이 전부 검습니다 — 보호된 화면(DRM)이거나 모니터가 꺼져 있을 수 있습니다".into())
+            } else {
+                caveat_for(backend)
+            },
             elapsed_ms: watch.total_ms(),
             timings: watch.summary(),
         })
@@ -158,9 +197,31 @@ impl Imp {
         let hwnd = HWND(window.0 as *mut core::ffi::c_void);
         let info = window_detector::describe(window).ok_or("그 창을 찾지 못했습니다")?;
 
+        // 최소화된 창에는 그릴 것이 없다. 화면 좌표도 (-32000,-32000) 으로
+        // 치워져 있어서, 모르고 오려 내면 **검정 네모**가 나온다. 그 그림을
+        // 저장해 주는 것보다 왜 안 되는지 말하는 편이 낫다.
+        if window_detector::is_minimized(window) {
+            return Err("최소화된 창입니다 — 복원한 뒤 다시 찍어 주세요".into());
+        }
+
         // WGC 만 창 하나를 제대로 찍는다 — 가려진 부분까지 온전히 나온다.
+        let mut refused = false;
         if self.wgc_usable(opts.force_backend) {
-            match self.with_d3d(|d| wgc::capture_window(d, hwnd)) {
+            // `with_d3d` 를 쓰지 않는 것은 실패 까닭이 글자가 아니라
+            // [`wgc::WindowFail`] 이기 때문이다. 둘을 갈라야 한다.
+            let got = match self.d3d.as_mut() {
+                Some(d) => wgc::capture_window(d, hwnd),
+                None => Err(wgc::WindowFail::Broken("D3D11 장치가 없습니다".into())),
+            };
+            match got {
+                // 받긴 받았는데 검정 한 장이다. 창이 정말 새까말 수도
+                // 있지만, 그 경우 화면에서 오려 낸 것도 똑같이 새까말
+                // 뿐이라 손해가 없다. 조용히 검은 그림을 내주는 쪽이 더
+                // 나쁘다.
+                Ok(image) if opts.force_backend.is_none() && image.is_blank() => {
+                    qc_warn!("WGC 가 이 창을 검정 한 장으로 줬습니다 — 화면에서 오려 냅니다");
+                    refused = true;
+                }
                 Ok(mut image) => {
                     watch.lap("WGC");
                     if opts.include_cursor {
@@ -177,9 +238,15 @@ impl Imp {
                         timings: watch.summary(),
                     });
                 }
-                Err(e) => {
+                // **이 창만의 문제다.** WGC 는 그대로 둔다 — 여기서 접으면
+                // 그 뒤의 모든 화면 캡처가 DXGI·GDI 로 내려간다.
+                Err(wgc::WindowFail::Refused(why)) => {
+                    qc_info!("{why} — 화면에서 오려 냅니다");
+                    refused = true;
+                }
+                Err(wgc::WindowFail::Broken(e)) => {
                     qc_warn!("WGC 로 창을 찍지 못했습니다: {e}");
-                    self.wgc_broken = true;
+                    self.wgc_failed = Some(Instant::now());
                 }
             }
         }
@@ -188,9 +255,12 @@ impl Imp {
         // 같이 들어온다.** 그래서 그대로 넘기지 않고 이유를 적어 돌려준다 —
         // 부르는 쪽이 로그에 남긴다.
         let mut r = self.capture_rect(info.rect, opts)?;
-        r.caveat = Some(
-            "WGC 를 쓸 수 없어 화면에서 오려 냈습니다 — 위에 덮인 창이 같이 들어갑니다".into(),
-        );
+        r.caveat = Some(if refused {
+            "이 창은 WGC 가 받지 않아 화면에서 오려 냈습니다 — 위에 덮인 창이 같이 들어갑니다"
+                .into()
+        } else {
+            "WGC 를 쓸 수 없어 화면에서 오려 냈습니다 — 위에 덮인 창이 같이 들어갑니다".into()
+        });
         Ok(r)
     }
 
@@ -203,10 +273,20 @@ impl Imp {
         // 1. WGC — 모니터마다 한 번씩 받아 이어 붙인다.
         if self.wgc_usable(forced) {
             match self.compose(rect, BackendKind::Wgc) {
+                // **검정 한 장은 성공이 아니다.** 백엔드가 오류 대신
+                // 빈 프레임을 주는 길이 실제로 있었다(`dxgi.rs` 머리말).
+                // 화면이 정말 검을 수도 있으므로 백엔드를 접지는 않고,
+                // 이번 한 번만 다음 길로 내려가 본다.
+                //
+                // 백엔드를 못 박았으면(검증 CLI) 그대로 돌려준다 — 거기서는
+                // "이 백엔드가 검정을 준다" 가 곧 보고 싶은 결과다.
+                Ok(img) if forced.is_none() && img.is_blank() => {
+                    qc_warn!("WGC 가 검정 한 장을 줬습니다 — DXGI 중복화로 다시 해 봅니다");
+                }
                 Ok(img) => return Ok((img, BackendKind::Wgc)),
                 Err(e) => {
                     qc_warn!("WGC 가 실패해 DXGI 중복화로 갑니다: {e}");
-                    self.wgc_broken = true;
+                    self.wgc_failed = Some(Instant::now());
                 }
             }
         }
@@ -214,10 +294,13 @@ impl Imp {
         // 2. DXGI 중복화
         if self.dxgi_usable(forced) {
             match self.compose(rect, BackendKind::DxgiDupl) {
+                Ok(img) if forced.is_none() && img.is_blank() => {
+                    qc_warn!("DXGI 중복화가 검정 한 장을 줬습니다 — GDI 로 다시 해 봅니다");
+                }
                 Ok(img) => return Ok((img, BackendKind::DxgiDupl)),
                 Err(e) => {
                     qc_warn!("DXGI 중복화가 실패해 GDI 로 갑니다: {e}");
-                    self.dxgi_broken = true;
+                    self.dxgi_failed = Some(Instant::now());
                 }
             }
         }
@@ -231,10 +314,13 @@ impl Imp {
     }
 
     /// 모니터마다 한 번씩 받아 `rect` 크기 한 장으로 이어 붙인다.
+    ///
+    /// **한 조각이라도 빠지면 통째로 실패로 본다.** 빠진 자리는 검게
+    /// 남는데, 그것을 성공으로 돌려주면 "모니터 하나만 새까만 그림" 이
+    /// 사용자에게 간다. 다음 백엔드에 맡기는 편이 낫다 — 특히 GDI 는
+    /// 가상 화면을 한 번에 읽으므로 모니터별로 깨질 일이 없다.
     fn compose(&mut self, rect: Rect, backend: BackendKind) -> Result<CpuImage, String> {
         let mut out = CpuImage::new(rect.width() as u32, rect.height() as u32);
-        let mut any = false;
-        let mut last_err = String::new();
 
         // 모니터 목록을 복사해 둔다 — 아래에서 `self` 를 다시 빌려야 한다.
         let areas: Vec<Rect> = self
@@ -262,29 +348,22 @@ impl Imp {
             };
 
             match piece {
-                Ok(img) => {
-                    blit(&mut out, rect, &img, area);
-                    any = true;
-                }
+                Ok(img) => blit(&mut out, rect, &img, area),
                 Err(e) => {
                     qc_debug!("{} 모니터 {} 를 못 받았습니다: {e}", backend.name(), area);
-                    last_err = e;
+                    return Err(format!("모니터 {area} 를 못 받았습니다: {e}"));
                 }
             }
         }
 
-        if any {
-            Ok(out)
-        } else {
-            Err(if last_err.is_empty() { "프레임을 못 받았습니다".into() } else { last_err })
-        }
+        Ok(out)
     }
 
     fn wgc_usable(&self, forced: Option<BackendKind>) -> bool {
         match forced {
             Some(BackendKind::Wgc) => self.wgc_ok,
             Some(_) => false,
-            None => self.wgc_ok && !self.wgc_broken,
+            None => self.wgc_ok && !still_sore(self.wgc_failed),
         }
     }
 
@@ -292,7 +371,7 @@ impl Imp {
         match forced {
             Some(BackendKind::DxgiDupl) => self.d3d.is_some(),
             Some(_) => false,
-            None => self.d3d.is_some() && !self.dxgi_broken,
+            None => self.d3d.is_some() && !still_sore(self.dxgi_failed),
         }
     }
 

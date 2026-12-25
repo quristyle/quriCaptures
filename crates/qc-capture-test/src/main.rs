@@ -30,7 +30,9 @@ qc-capture-test — quriCapture 캡처 코어 검증 도구
 
 옵션:
   --out FILE        결과를 파일로 (확장자로 형식을 정한다. 기본: 저장 안 함)
-  --backend NAME    shm | getimage | composite 중 하나로 못 박는다
+  --backend NAME    백엔드를 못 박는다
+                    X11      shm | getimage | composite
+                    Windows  wgc | dxgi | gdi
   --cursor          커서를 이미지에 포함한다
   --repeat K        K회 반복해 평균/최소/최대를 낸다
   --verbose         내부 구간 계측을 함께 출력한다
@@ -121,6 +123,9 @@ fn parse_args() -> Result<Args, String> {
                     "shm" | "mit-shm" => BackendKind::Shm,
                     "getimage" | "xgetimage" => BackendKind::GetImage,
                     "composite" | "xcomposite" => BackendKind::Composite,
+                    "wgc" => BackendKind::Wgc,
+                    "dxgi" | "dupl" => BackendKind::DxgiDupl,
+                    "gdi" | "bitblt" => BackendKind::Gdi,
                     other => return Err(format!("모르는 백엔드입니다: {other}")),
                 });
             }

@@ -223,6 +223,12 @@ impl CaptureService {
                     let grabbed = self.grab(drawable, local, opts.force_backend);
                     drop(pixmap);
                     match grabbed {
+                        // 읽히긴 했는데 검정 한 장이다. 갓 뜬 창이나 막
+                        // 내려간 창의 픽스맵에서 그런 일이 있다. 화면에서
+                        // 오려 내는 쪽이 적어도 **보이는 대로**는 준다.
+                        Ok((image, _)) if image.is_blank() => {
+                            qc_warn!("창 픽스맵이 검정 한 장이라 화면에서 오려 냅니다");
+                        }
                         Ok((mut image, _)) => {
                             sw.lap("픽스맵 읽기");
                             if opts.include_cursor {
