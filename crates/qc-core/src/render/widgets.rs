@@ -409,11 +409,14 @@ pub fn slider(pm: &mut Pixmap, r: SkRect, value: f32, state: State) {
         State::Normal => theme::rgb(0xF0, 0xF2, 0xF5),
     };
     let cy = r.top() + r.height() / 2.0;
-    // 손잡이는 원이 아니라 네모 막대다. **가로 반폭은 `knob_r` 그대로 둔다**
-    // — 부르는 쪽이 누른 자리를 값으로 되돌릴 때 같은 숫자를 쓰고 있어서,
-    // 폭을 건드리면 그리는 자리와 집는 자리가 끝에서 어긋난다.
-    let knob_h = (knob_r * 2.0 + theme::px(4.0)).min(r.height());
-    fill_rect(pm, rect(kx - knob_r, cy - knob_h / 2.0, knob_r * 2.0, knob_h), knob_color);
+    // 손잡이는 **둥근 점**이다. 편집기 툴바의 슬라이더와 같은 모양으로
+    // 맞췄다 — 한 프로그램 안에서 같은 물건이 두 모양이면 안 된다.
+    //
+    // **가로 반폭은 `knob_r` 그대로 둔다** — 부르는 쪽이 누른 자리를 값으로
+    // 되돌릴 때 같은 숫자를 쓰고 있어서, 폭을 건드리면 그리는 자리와 집는
+    // 자리가 끝에서 어긋난다. 지름이 곧 그 폭이다.
+    let d = (knob_r * 2.0).min(r.height());
+    fill_ellipse(pm, rect(kx - d / 2.0, cy - d / 2.0, d, d), knob_color);
 }
 
 /// 드롭다운처럼 보이는 칸. 실제 목록은 창이 따로 띄운다.

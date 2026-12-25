@@ -45,6 +45,7 @@ mod backend;
 
 pub mod dialogs;
 pub mod hotkey;
+pub mod modal;
 pub mod ime;
 pub mod notify;
 pub mod tray;

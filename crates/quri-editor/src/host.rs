@@ -401,9 +401,13 @@ impl Host {
         }
     }
 
-    fn alert(&self, title: &str, text: &str) {
+    /// 손쓸 수 없는 일을 알린다. **우리가 그리는 창**이다 — 편집 창과
+    /// 같은 모양이어야 한다(`qc_ui::modal`).
+    fn alert(&mut self, title: &str, text: &str) {
         qc_error!("{title}: {text}");
-        dialogs::message(title, text, true);
+        let fonts = self.fonts.clone();
+        let over = self.window.as_ref().map(|w| w.window());
+        qc_ui::modal::message(&mut self.ui, &fonts, over, title, text, true);
     }
 
     fn shutdown(&mut self) {

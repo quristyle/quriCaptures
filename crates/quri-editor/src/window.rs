@@ -10,7 +10,7 @@ use qc_core::app::settings::Settings;
 use qc_core::image::{CpuImage, Rect};
 use qc_core::render::{theme, widgets as w, SharedFonts};
 use qc_core::{qc_debug, qc_info};
-use qc_ui::{dialogs, Cursor, Event, Key, Modifiers, MouseButton, Ui, WindowId, WindowKind, WindowOptions};
+use qc_ui::{Cursor, Event, Key, Modifiers, MouseButton, Ui, WindowId, WindowKind, WindowOptions};
 use tiny_skia::Rect as SkRect;
 
 use crate::canvas::{Canvas, ViewState, ZOOM_MAX, ZOOM_MIN};
@@ -563,9 +563,11 @@ impl EditorWindow {
                 }
                 None => {
                     // 전부 편집 중이다. 버려도 되는지 묻는다.
-                    let ok = dialogs::confirm(
-                        "quriEditor",
-                        &format!("탭이 {MAX_TABS}개로 꽉 찼고 모두 편집 중입니다.\n가장 오래된 탭을 버리고 새 캡처를 열까요?"),
+                    let ok = self.ask(
+                        ui,
+                        "탭이 꽉 찼습니다",
+                        &format!("탭 {MAX_TABS}개가 모두 편집 중입니다.\n가장 오래된 탭을 버리고 새 캡처를 열까요?"),
+                        "버리고 열기",
                     );
                     if !ok {
                         return Err("탭이 꽉 찼습니다".into());
@@ -1469,17 +1471,21 @@ impl EditorWindow {
 // 가두기가 없으면 스크롤바가 거짓말을 한다. 그림을 화면 밖까지 끌어낼 수
 // 있으면 "스크롤할 수 있는 전체"가 끌어낸 만큼 계속 늘어나기 때문이다.
 
-/// 슬라이더 손잡이. 원이 아니라 **네모 막대**다.
+/// 슬라이더 손잡이. **둥근 점**이다.
+///
+/// 네모 막대였던 것을 둥글게 바꿨다. 셋이 나란히 붙어 있는 툴바에서 각진
+/// 막대 셋은 눈금이나 구분선처럼 보여서, 집어서 끄는 것이라는 느낌이
+/// 약했다.
 ///
 /// **가로 반폭(`slider_knob()`)은 건드리지 않는다** — `drag_thickness` 등이
 /// 누른 자리를 값으로 되돌릴 때 같은 숫자를 쓰고 있어서, 폭을 바꾸면 그리는
-/// 자리와 집는 자리가 홈 양 끝에서 어긋난다.
-fn knob_bar(pm: &mut tiny_skia::Pixmap, cx: f32, cy: f32, half_w: f32, color: tiny_skia::Color) {
-    let h = half_w * 2.0 + theme::px(4.0);
-    let r = w::rect(cx - half_w, cy - h / 2.0, half_w * 2.0, h);
-    w::fill_rect(pm, r, color);
+/// 자리와 집는 자리가 홈 양 끝에서 어긋난다. 지름이 곧 그 폭이다.
+fn knob_dot(pm: &mut tiny_skia::Pixmap, cx: f32, cy: f32, half_w: f32, color: tiny_skia::Color) {
+    let r = w::rect(cx - half_w, cy - half_w, half_w * 2.0, half_w * 2.0);
+    w::fill_ellipse(pm, r, color);
     // 툴바 바탕색으로 한 줄 둘러, 손잡이가 홈에 눌어붙어 보이지 않게 한다.
-    w::stroke_rect(pm, r, theme::toolbar_back(), 1.5);
+    // 투명도 슬라이더처럼 홈에 체커보드가 깔린 자리에서 특히 그렇다.
+    w::stroke_ellipse(pm, r, theme::toolbar_back(), 1.5);
 }
 
 /// 한 축의 자리를 가둔다. `pos` 는 보이는 자리 기준 내용의 시작점이다.
@@ -2086,11 +2092,11 @@ impl EditorWindow {
             return Request::None;
         }
         if self.tabs[index].doc.dirty() {
-            let ok = dialogs::confirm(
-                "quriEditor",
-                &format!("'{}' 탭에 저장하지 않은 편집이 있습니다.\n그대로 닫을까요?", self.tabs[index].title),
+            let text = format!(
+                "'{}' 탭에 저장하지 않은 편집이 있습니다.\n그대로 닫을까요?",
+                self.tabs[index].title
             );
-            if !ok {
+            if !self.ask(ui, "저장하지 않은 편집", &text, "닫기") {
                 return Request::None;
             }
         }
@@ -2110,6 +2116,16 @@ impl EditorWindow {
         Request::None
     }
 
+    /// 되돌릴 수 없는 일을 하기 전에 묻는다. 「예」면 `true`.
+    ///
+    /// OS 대화상자가 아니라 **우리가 그리는 창**이다(`qc_ui::modal`). 편집
+    /// 창은 장식을 떼고 테두리까지 직접 그리는데 확인 창만 Win32 회색
+    /// 상자로 뜨면, 그 자리에서 프로그램이 둘로 쪼개져 보인다.
+    fn ask(&mut self, ui: &mut Ui, title: &str, text: &str, yes: &str) -> bool {
+        let fonts = self.fonts.clone();
+        qc_ui::modal::confirm(ui, &fonts, Some(self.window), title, text, yes, "취소")
+    }
+
     /// 편집 창을 통째로 닫는다.
     ///
     /// 툴바 맨 오른쪽 단추가 이것이다. 탭마다 닫기 단추가 따로 있으므로
@@ -2125,7 +2141,7 @@ impl EditorWindow {
             } else {
                 format!("저장하지 않은 탭이 {dirty}개 있습니다.\n그대로 닫을까요?")
             };
-            if !dialogs::confirm("quriEditor", &msg) {
+            if !self.ask(ui, "저장하지 않은 편집", &msg, "닫기") {
                 return Request::None;
             }
         }
@@ -2747,7 +2763,7 @@ impl EditorWindow {
             w::fill_rect(pm, w::rect(x0, cy - th / 2.0, knob_x - x0, th), theme::toolbar_accent());
         }
         let knob = if hovered { theme::toolbar_accent() } else { theme::toolbar_icon() };
-        knob_bar(pm, knob_x, cy, slider_knob(), knob);
+        knob_dot(pm, knob_x, cy, slider_knob(), knob);
 
         let text = format!("{:.0}", self.thickness);
         let fg = if hovered { theme::toolbar_icon() } else { theme::toolbar_icon_dim() };
@@ -2788,7 +2804,7 @@ impl EditorWindow {
         w::stroke_rect(pm, track, theme::rgba(0xFF, 0xFF, 0xFF, 0x30), 1.0);
 
         let knob = if hovered { theme::toolbar_accent() } else { theme::toolbar_icon() };
-        knob_bar(pm, knob_x, cy, slider_knob(), knob);
+        knob_dot(pm, knob_x, cy, slider_knob(), knob);
 
         let text = format!("{}%", (a * 100.0).round() as i32);
         let fg = if hovered { theme::toolbar_icon() } else { theme::toolbar_icon_dim() };
@@ -2901,7 +2917,7 @@ impl EditorWindow {
         } else {
             theme::toolbar_icon_dim()
         };
-        knob_bar(pm, knob_x, cy, slider_knob(), knob);
+        knob_dot(pm, knob_x, cy, slider_knob(), knob);
 
         // 숫자는 홈 오른쪽 **바깥**에 — 히트 영역 안에 넣으면 그 위에서
         // 끌기 시작할 때 값이 끝으로 튄다.
