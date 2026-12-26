@@ -246,6 +246,7 @@ impl App {
             pin_count: self.pins.len(),
             has_last_region: self.last_region.is_some(),
             editor_running: editor_client::is_running(),
+            session_warning: qc_core::app::session::current().warning(),
         })
     }
 
@@ -549,9 +550,13 @@ impl App {
         // 보호된 화면(DRM)·꺼진 모니터·잠금 화면이 그렇게 나온다.
         if image.is_blank() {
             qc_warn!("내보내는 그림이 전부 검습니다 ({label})");
+            // Wayland 라면 짐작할 일이 아니라 **아는 일**이다. 그때까지
+            // DRM 과 꺼진 모니터를 대고 있었더니 엉뚱한 데를 찾게 했다.
             self.notifier.warn(
                 "캡처가 검게 나왔습니다",
-                "보호된 화면(DRM)이거나 모니터가 꺼져 있을 수 있습니다",
+                qc_core::app::session::current()
+                    .warning()
+                    .unwrap_or("보호된 화면(DRM)이거나 모니터가 꺼져 있을 수 있습니다"),
             );
         }
 
@@ -764,6 +769,13 @@ impl App {
     /// 메인 루프 바깥에서 전하는 길이다.
     pub fn run_until(&mut self, should_stop: impl Fn() -> bool) {
         qc_info!("quriCapture {} 시작", qc_core::APP_VERSION);
+        // 떠 있을 자리가 아니면 **뜨자마자** 말한다. Xwayland 가 창도
+        // 트레이도 단축키도 받아 주기 때문에, 말하지 않으면 사람은 첫
+        // 캡처가 새까맣게 나올 때까지 아무것도 모른다. 트레이 메뉴 맨
+        // 위에도 같은 문장이 붙는다 (`menu::model`).
+        if let Some(w) = qc_core::app::session::current().warning() {
+            qc_warn!("{w}");
+        }
         self.ui.flush();
 
         while self.running {
@@ -875,10 +887,12 @@ impl App {
     /// 메뉴를 **우리가 그려야 하는 길**일 때만 불린다(XEmbed · Windows).
     /// 데스크톱이 그려 주는 길에서는 `TrayEvent::ContextMenu` 가 아예 오지
     /// 않는다. 목록은 트레이에 넘긴 것과 같은 것을 쓴다 — `menu.rs` 한 곳.
-    fn show_tray_menu(&mut self) {
+    ///
+    /// `at` 은 **그 오른쪽 클릭이 들고 온** 자리다. 여기서 포인터를 다시
+    /// 물어보면 안 된다 (`TrayEvent::ContextMenu`).
+    fn show_tray_menu(&mut self, at: (i32, i32)) {
         let model = self.tray_model();
         let (items, ids) = menu::popup_items(&model);
-        let at = self.ui.pointer_position();
         let fonts = self.fonts.clone();
         // 하위 메뉴가 있으므로 "몇 번째"가 아니라 "어느 자리"로 돌아온다.
         let picked = crate::popup::run_path(&mut self.ui, &fonts, &items, at);
@@ -1201,7 +1215,7 @@ impl App {
             TrayEvent::Activate => self.start_capture(CaptureMode::Region),
             TrayEvent::ActivateTwice => self.start_capture(CaptureMode::Window),
             TrayEvent::Middle => self.show_history(),
-            TrayEvent::ContextMenu => self.show_tray_menu(),
+            TrayEvent::ContextMenu { at } => self.show_tray_menu(at),
             TrayEvent::MenuItem(id) => {
                 if let Some(cmd) = menu::command_for(id, true) {
                     self.on_tray_command(cmd);

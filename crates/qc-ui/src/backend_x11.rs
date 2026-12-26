@@ -663,6 +663,7 @@ impl Backend {
                     window: id(e.event),
                     x: e.event_x as f32,
                     y: e.event_y as f32,
+                    screen: (e.root_x as i32, e.root_y as i32),
                     button: button_from(b)?,
                     mods: mods_from(u16::from(e.state)),
                 },
@@ -671,12 +672,14 @@ impl Backend {
                 window: id(e.event),
                 x: e.event_x as f32,
                 y: e.event_y as f32,
+                screen: (e.root_x as i32, e.root_y as i32),
                 button: button_from(e.detail)?,
             },
             XEvent::MotionNotify(e) => Event::MouseMove {
                 window: id(e.event),
                 x: e.event_x as f32,
                 y: e.event_y as f32,
+                screen: (e.root_x as i32, e.root_y as i32),
                 mods: mods_from(u16::from(e.state)),
             },
             XEvent::FocusOut(e) => {

@@ -871,6 +871,19 @@ fn cursor_name(cursor: crate::Cursor) -> PCWSTR {
     }
 }
 
+/// 마우스 메시지가 들고 온 **창 기준** 자리를 화면 기준으로 옮긴다.
+///
+/// 창을 넘나드는 판정에 쓴다 (`Event::MouseDown::screen`).
+unsafe fn screen_of(hwnd: HWND, l: LPARAM) -> (i32, i32) {
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    let mut p = POINT {
+        x: ((l.0 & 0xFFFF) as i16) as i32,
+        y: (((l.0 >> 16) & 0xFFFF) as i16) as i32,
+    };
+    let _ = ClientToScreen(hwnd, &mut p);
+    (p.x, p.y)
+}
+
 fn modifiers() -> Modifiers {
     let down = |k: VIRTUAL_KEY| unsafe { (GetKeyState(k.0 as i32) as u16 & 0x8000) != 0 };
     Modifiers {
@@ -1006,7 +1019,13 @@ unsafe extern "system" fn wnd_proc(
             return LRESULT(0);
         }
         WM_MOUSEMOVE => {
-            push(Event::MouseMove { window: id, x: lo(lparam), y: hi(lparam), mods: modifiers() });
+            push(Event::MouseMove {
+                window: id,
+                x: lo(lparam),
+                y: hi(lparam),
+                screen: screen_of(hwnd, lparam),
+                mods: modifiers(),
+            });
             return LRESULT(0);
         }
         WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN => {
@@ -1021,6 +1040,7 @@ unsafe extern "system" fn wnd_proc(
                 window: id,
                 x: lo(lparam),
                 y: hi(lparam),
+                screen: screen_of(hwnd, lparam),
                 button,
                 mods: modifiers(),
             });
@@ -1033,7 +1053,13 @@ unsafe extern "system" fn wnd_proc(
                 _ => MouseButton::Right,
             };
             let _ = ReleaseCapture();
-            push(Event::MouseUp { window: id, x: lo(lparam), y: hi(lparam), button });
+            push(Event::MouseUp {
+                window: id,
+                x: lo(lparam),
+                y: hi(lparam),
+                screen: screen_of(hwnd, lparam),
+                button,
+            });
             return LRESULT(0);
         }
         WM_MOUSEWHEEL => {

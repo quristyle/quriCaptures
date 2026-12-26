@@ -19,6 +19,12 @@
 //! (X11 은 포인터가 있는 우리 창, Windows 는 캡처를 쥔 창). 그래서 자리
 //! 판정은 전부 **화면 좌표**로 한다 — 창이 몇이든, 어느 창이 이벤트를 받든
 //! 답이 하나다.
+//!
+//! 그 좌표는 **이벤트가 들고 온 것**(`Event::MouseDown::screen`)을 쓴다.
+//! 그때그때 포인터를 물어보면(`Ui::pointer_position`) XWayland 에서 무너진다
+//! — 패널의 트레이 아이콘은 데스크톱이 버튼 이벤트를 지어내 보내므로 X
+//! 포인터가 그리로 움직이지 않고, 메뉴가 엉뚱한 자리에 떠서 다가가는 순간
+//! "바깥을 눌렀다"로 읽혀 닫혔다.
 
 use std::time::{Duration, Instant};
 
@@ -170,8 +176,7 @@ pub fn run_path(
                 }
             }
 
-            Event::MouseMove { .. } => {
-                let at = ui.pointer_position();
+            Event::MouseMove { screen: at, .. } => {
                 let (over_sub, over_root) = (
                     sub.as_ref().and_then(|(i, p)| hit(p, &items[*i].children, at)),
                     hit(&root, items, at),
@@ -217,22 +222,20 @@ pub fn run_path(
                 }
             }
 
-            Event::MouseDown { .. } => {
+            Event::MouseDown { screen: at, .. } => {
                 // 여기서는 **항목이 아니라 자리**를 본다. 구분선이나 흐린
                 // 항목을 눌렀다고 메뉴가 닫히면 곤란하다.
-                let at = ui.pointer_position();
                 if !in_any(&root, &sub, at) {
                     break; // 바깥을 눌렀다 = 취소
                 }
                 pressed_inside = true;
             }
 
-            Event::MouseUp { .. } => {
+            Event::MouseUp { screen: at, .. } => {
                 // 메뉴를 연 그 클릭의 뗌이면 무시한다.
                 if !pressed_inside && opened.elapsed() < Duration::from_millis(300) {
                     continue;
                 }
-                let at = ui.pointer_position();
                 match hit_any(&root, items, &sub, at) {
                     // 자식이 달린 항목은 고르는 것이 아니다. 가리키면
                     // 이미 열려 있으니 눌러도 메뉴를 열어 둔 채로 둔다.

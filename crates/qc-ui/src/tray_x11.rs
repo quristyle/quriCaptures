@@ -208,7 +208,7 @@ impl Xembed {
             // `TrayEvent::SessionEnding` 은 X11 에서 올라오지 않는다.
             // 로그아웃은 세션 관리자가 `SIGTERM`·`SIGHUP` 으로 알리고,
             // 그쪽은 신호 처리기가 받는다.
-            Event::MouseDown { button, .. } => match button {
+            Event::MouseDown { button, screen, .. } => match button {
                 MouseButton::Left => {
                     // 두 번째면 기다리던 것을 버린다.
                     if self.pending_click.take().is_some() {
@@ -218,7 +218,7 @@ impl Xembed {
                     self.pending_click = Some(Instant::now());
                     None
                 }
-                MouseButton::Right => Some(TrayEvent::ContextMenu),
+                MouseButton::Right => Some(TrayEvent::ContextMenu { at: screen }),
                 MouseButton::Middle => Some(TrayEvent::Middle),
             },
 

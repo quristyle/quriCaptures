@@ -99,7 +99,8 @@ enum Raw {
     Left,
     LeftDouble,
     Middle,
-    Right,
+    /// 오른쪽 클릭과 **그 클릭이 일어난 화면 좌표**. 메뉴를 거기 띄운다.
+    Right((i32, i32)),
     /// 탐색기가 다시 떴다. 아이콘을 다시 올려야 한다.
     Restored,
     /// 로그아웃·종료·재시작.
@@ -242,7 +243,7 @@ impl Imp {
                     return Some(TrayEvent::ActivateTwice);
                 }
                 Raw::Middle => return Some(TrayEvent::Middle),
-                Raw::Right => return Some(TrayEvent::ContextMenu),
+                Raw::Right(at) => return Some(TrayEvent::ContextMenu { at }),
                 Raw::SessionEnd => return Some(TrayEvent::SessionEnding),
             }
         }
@@ -387,13 +388,19 @@ unsafe extern "system" fn tray_proc(
         // 버전 4 에서는 아래 16 비트가 마우스 메시지, 위 16 비트가 아이콘
         // 번호다. 아이콘이 하나뿐이라 번호는 보지 않는다.
         let what = (lparam.0 & 0xFFFF) as u32;
+        // 같은 버전에서 wParam 이 그 클릭의 화면 좌표다. 모니터가 주
+        // 모니터 왼쪽에 있으면 음수라 i16 으로 받아야 한다.
+        let at = (
+            (wparam.0 & 0xFFFF) as i16 as i32,
+            ((wparam.0 >> 16) & 0xFFFF) as i16 as i32,
+        );
         let raw = match what {
             WM_LBUTTONUP => Some(Raw::Left),
             WM_LBUTTONDBLCLK => Some(Raw::LeftDouble),
             WM_MBUTTONUP => Some(Raw::Middle),
             // 한 번 누른 것이 두 번으로 세지 않도록 **하나만** 받는다.
             // 어느 쪽인지는 `RIGHT_MSG` 머리말에 적었다.
-            _ if what == RIGHT_MSG.with(|m| *m.borrow()) => Some(Raw::Right),
+            _ if what == RIGHT_MSG.with(|m| *m.borrow()) => Some(Raw::Right(at)),
             _ => None,
         };
         if let Some(r) = raw {

@@ -156,6 +156,10 @@ pub mod id {
 
     pub const SETTINGS: u32 = 50;
     pub const QUIT: u32 = 51;
+
+    /// 세션 경고 줄. **누르는 것이 아니라 읽는 것**이라 `command_for` 가
+    /// 할 일을 돌려주지 않는 유일한 번호다. 0 은 구분선이 쓰므로 따로 둔다.
+    pub const SESSION_WARNING: u32 = 52;
 }
 
 /// 지연 캡처 한 가지 — 몇 초 뒤에 무엇을.
@@ -199,6 +203,12 @@ pub struct MenuState<'a> {
     /// 편집 창이 지금 떠 있는지. 「편집 창 열기」가 **앞으로 가져오기**가
     /// 될지 **최근 캡처 한 장과 함께 띄우기**가 될지를 가른다.
     pub editor_running: bool,
+    /// 쓸 수 없는 자리에 떠 있으면 그 까닭 한 줄
+    /// (`qc_core::app::session::Session::warning`).
+    ///
+    /// `model` 이 직접 환경변수를 읽지 않고 **받아서** 쓴다. 안 그러면
+    /// 메뉴가 돌리는 장비에 따라 달라져서 시험이 환경을 타게 된다.
+    pub session_warning: Option<&'static str>,
 }
 
 /// 고른 번호를 할 일로. 모르는 번호면 `None`.
@@ -231,23 +241,38 @@ pub fn command_for(item: u32, from_menu: bool) -> Option<TrayCommand> {
 pub fn model(state: &MenuState<'_>) -> TrayModel {
     let s = state.settings;
 
-    let mut lines = vec![
+    // 쓸 수 없는 자리에 떠 있으면 **맨 위에서** 말한다. 트레이에 마우스를
+    // 올리거나 오른쪽 클릭 한 번이면 보이는 자리이고, 알림을 꺼 둔 사람도
+    // 여기서는 본다.
+    let session_warning = state.session_warning;
+
+    let mut lines = Vec::new();
+    if let Some(w) = session_warning {
+        lines.push(format!("⚠ {w}"));
+        lines.push(String::new());
+    }
+    lines.extend([
         format!("영역 선택  {}", or_dash(&s.hotkey_region.format())),
         format!("모니터 전체  {}", or_dash(&s.hotkey_monitor.format())),
         format!("활성 창  {}", or_dash(&s.hotkey_window.format())),
         format!("직전 영역 다시  {}", or_dash(&s.hotkey_repeat.format())),
-    ];
+    ]);
     lines.push(String::new());
     lines.push(format!("저장 위치  {}", paths::shrink_tilde(&s.save_dir())));
 
-    let mut menu = vec![
+    let mut menu = Vec::new();
+    if let Some(w) = session_warning {
+        menu.push(TrayItem::new(id::SESSION_WARNING, format!("⚠ {w}")).enabled(false));
+        menu.push(TrayItem::separator());
+    }
+    menu.extend([
         TrayItem::new(id::REGION, "영역 선택 캡처").accel(&s.hotkey_region.format()),
         TrayItem::new(id::MONITOR, "커서가 있는 모니터").accel(&s.hotkey_monitor.format()),
         TrayItem::new(id::WINDOW, "활성 창").accel(&s.hotkey_window.format()),
         TrayItem::new(id::REPEAT, "직전 영역 다시")
             .accel(&s.hotkey_repeat.format())
             .enabled(state.has_last_region),
-    ];
+    ]);
 
     // 지연 캡처는 「몇 초 뒤」마다 항목 하나, 그 아래에 무엇을 찍을지가
     // 달린다. 찍는 방식을 하나 더하면 세 메뉴가 한꺼번에 늘어나므로 표
@@ -375,6 +400,10 @@ mod tests {
     use super::*;
 
     fn demo_model() -> TrayModel {
+        demo_model_on(None)
+    }
+
+    fn demo_model_on(session_warning: Option<&'static str>) -> TrayModel {
         let settings = Settings::default();
         model(&MenuState {
             settings: &settings,
@@ -382,6 +411,7 @@ mod tests {
             pin_count: 1,
             has_last_region: true,
             editor_running: false,
+            session_warning,
         })
     }
 
@@ -412,6 +442,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// 쓸 수 없는 세션이면 **맨 위 한 줄**로 말하고, 그 줄은 눌러도
+    /// 아무 일이 없어야 한다 — 읽으라고 둔 것이지 고르라고 둔 것이 아니다.
+    #[test]
+    fn session_warning_sits_on_top_and_does_nothing() {
+        assert!(
+            !demo_model().menu.iter().any(|it| it.id == id::SESSION_WARNING),
+            "멀쩡한 세션에는 경고 줄이 없어야 합니다"
+        );
+
+        let m = demo_model_on(Some("검게 찍힙니다"));
+        let first = &m.menu[0];
+        assert_eq!(first.id, id::SESSION_WARNING);
+        assert!(first.label.contains("검게 찍힙니다"));
+        assert!(!first.enabled);
+        assert!(m.menu[1].separator);
+        assert!(m.tooltip_body.starts_with("⚠ 검게 찍힙니다"));
+        assert_eq!(command_for(id::SESSION_WARNING, false), None);
     }
 
     /// 지연 캡처는 「몇 초」와 「무엇을」이 둘 다 살아서 돌아와야 한다.

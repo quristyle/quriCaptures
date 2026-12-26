@@ -79,9 +79,24 @@ pub enum Event {
         /// 그 밖의 자리에서 이 값을 보고 있다면 거의 틀린 것이다.
         native: u32,
     },
-    MouseDown { window: WindowId, x: f32, y: f32, button: MouseButton, mods: Modifiers },
-    MouseUp { window: WindowId, x: f32, y: f32, button: MouseButton },
-    MouseMove { window: WindowId, x: f32, y: f32, mods: Modifiers },
+    MouseDown {
+        window: WindowId,
+        x: f32,
+        y: f32,
+        /// 같은 자리를 **화면 기준**으로 적은 것.
+        ///
+        /// 창을 넘나드는 판정(메뉴 안인가 바깥인가)은 창 기준 좌표로 할 수
+        /// 없어서 전에는 그때그때 포인터를 물어봤다(`Ui::pointer_position`).
+        /// 그 길이 XWayland 에서 무너진다 — 패널의 트레이 아이콘을 누르면
+        /// 데스크톱이 **버튼 이벤트를 지어내 보내므로**(GNOME 의
+        /// `ShellTrayIcon.click`) X 포인터는 움직이지 않고, 물어보면 엉뚱한
+        /// 자리가 나온다. 이벤트가 **자기 자리를 들고 오면** 묻지 않아도 된다.
+        screen: (i32, i32),
+        button: MouseButton,
+        mods: Modifiers,
+    },
+    MouseUp { window: WindowId, x: f32, y: f32, screen: (i32, i32), button: MouseButton },
+    MouseMove { window: WindowId, x: f32, y: f32, screen: (i32, i32), mods: Modifiers },
     /// 위로 굴리면 양수.
     Wheel { window: WindowId, x: f32, y: f32, delta: i32, mods: Modifiers },
     /// 입력이 다른 데로 갔다. 모달 창이 스스로 접을 때 쓴다.
