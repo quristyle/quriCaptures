@@ -39,6 +39,11 @@ impl Imp {
         Ok(Imp { x11, service })
     }
 
+    /// 쓰고 있는 X 연결. Wayland 판이 커서 자리를 물어보는 데 쓴다.
+    pub fn x11(&self) -> &SharedX11 {
+        &self.x11
+    }
+
     pub fn monitors(&self) -> &[MonitorInfo] {
         self.service.monitors()
     }

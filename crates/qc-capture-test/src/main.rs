@@ -673,29 +673,12 @@ fn doctor() -> ExitCode {
     let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
     let session = qc_core::app::session::current();
     let is_x11 = session == qc_core::app::session::Session::X11;
-    println!("  {} 종류        {}", ok(is_x11), if session_type.is_empty() { "(모름)".into() } else { session_type.clone() });
-    if !is_x11 {
-        // 로그인 화면에서 X11 세션을 고르라는 안내는 **더 이상 어디서나
-        // 통하지 않는다.** GNOME 이 Xorg 세션을 들어내서 우분투 26.04 에는
-        // 그 항목 자체가 없다 — 있는지부터 보고 말한다.
-        let xorg_available = std::fs::read_dir("/usr/share/xsessions")
-            .map(|d| d.flatten().any(|e| e.path().extension().is_some_and(|x| x == "desktop")))
-            .unwrap_or(false);
-        let how = if xorg_available {
-            "로그인 화면의 톱니바퀴에서 X11 세션('Ubuntu on Xorg')을 고르세요"
-        } else {
-            "이 시스템에는 X11 세션이 설치되어 있지 않습니다(/usr/share/xsessions 가 비었습니다). \
-             X11 세션이 있는 배포판에서 쓰거나, 창 단위 캡처만 쓰세요"
-        };
-        let what = if session_type.is_empty() {
-            "종류를 알 수 없는 세션".to_string()
-        } else {
-            format!("{session_type} 세션")
-        };
-        problems.push(format!(
-            "{what} 입니다. quriCapture는 X11 세션에서만 화면 전체를 읽습니다. {how}"
-        ));
-    }
+    // 세션 종류는 이제 **알림**이지 판정이 아니다. Wayland 라서 ❌ 를
+    // 달면, 포털로 멀쩡히 찍히는 자리에서 고칠 것을 찾게 만든다.
+    println!("  ·  종류        {}", if session_type.is_empty() { "(모름)".into() } else { session_type.clone() });
+    // Wayland 라는 것 자체는 이제 문제가 아니다. 화면을 포털로 받기
+    // 때문이다. 멀쩡한지 아닌지는 캡처 엔진을 열어 본 뒤에 말한다
+    // (`session_note`) — 여기서는 종류만 적는다.
 
     let active = Command::new("loginctl")
         .args(["show-session", "self", "-p", "Active", "--value"])
@@ -740,6 +723,15 @@ fn doctor() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let _ = &x11;
+    if !is_x11 {
+        match service.session_note() {
+            None => println!("  {} 화면 읽는 길  포털(xdg-desktop-portal)", ok(true)),
+            Some(note) => {
+                println!("  ❌ 화면 읽는 길  없음");
+                problems.push(note.to_string());
+            }
+        }
+    }
     let screen_ok = match service.capture_virtual(CaptureOptions::default()) {
         Ok(r) => {
             let s = r.image.stats();
@@ -753,7 +745,7 @@ fn doctor() -> ExitCode {
         }
     };
     if !screen_ok && session_active {
-        problems.push(match session.warning() {
+        problems.push(match service.session_note() {
             // 위에서 이미 세션을 짚었다. 여기서 또 「모니터가 꺼졌나」를
             // 대면 엉뚱한 데를 보게 된다.
             Some(_) => "화면이 전부 검정으로 읽힙니다 — 위의 세션 문제 때문입니다".into(),

@@ -148,6 +148,14 @@ impl Capture {
         self.inner.composite_cursor(image, origin)
     }
 
+    /// 이 자리에서 사람에게 할 말. 멀쩡하면 `None`.
+    ///
+    /// 「Wayland 라서 검게 찍힌다」는 말은 이제 **포털이 없을 때만** 맞다.
+    /// 세션 종류만 보고 말하면 멀쩡히 돌고 있는 자리에 겁을 준다.
+    pub fn session_note(&self) -> Option<&'static str> {
+        self.inner.session_note()
+    }
+
     /// 쓸 수 있는 백엔드 목록. 진단 CLI 가 쓴다.
     pub fn available_backends(&self) -> Vec<BackendKind> {
         self.inner.available_backends()
@@ -168,8 +176,12 @@ impl Capture {
 }
 
 #[cfg(unix)]
-#[path = "x11/mod.rs"]
+mod portal;
+#[cfg(unix)]
+#[path = "unix.rs"]
 mod imp;
+#[cfg(unix)]
+mod x11;
 
 /// X 서버 쪽 자세한 사정. **진단 CLI 만 쓴다.**
 ///
@@ -178,8 +190,8 @@ mod imp;
 /// 억지로 한 모양으로 맞추면 양쪽 다 쓸모가 없어진다.
 #[cfg(unix)]
 pub mod x11_diag {
-    pub use crate::imp::composite::compositor_running;
-    pub use crate::imp::monitor::{randr_version, ui_scale};
+    pub use crate::x11::composite::compositor_running;
+    pub use crate::x11::monitor::{randr_version, ui_scale};
 }
 
 #[cfg(windows)]

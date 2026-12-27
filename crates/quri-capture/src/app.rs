@@ -282,7 +282,7 @@ impl App {
             pin_count: self.pins.len(),
             has_last_region: self.last_region.is_some(),
             editor_running: editor_client::is_running(),
-            session_warning: qc_core::app::session::current().warning(),
+            session_warning: self.capture.session_note(),
             update_ready: self.update_ready,
         })
     }
@@ -591,8 +591,8 @@ impl App {
             // DRM 과 꺼진 모니터를 대고 있었더니 엉뚱한 데를 찾게 했다.
             self.notifier.warn(
                 "캡처가 검게 나왔습니다",
-                qc_core::app::session::current()
-                    .warning()
+                self.capture
+                    .session_note()
                     .unwrap_or("보호된 화면(DRM)이거나 모니터가 꺼져 있을 수 있습니다"),
             );
         }
@@ -810,7 +810,7 @@ impl App {
         // 트레이도 단축키도 받아 주기 때문에, 말하지 않으면 사람은 첫
         // 캡처가 새까맣게 나올 때까지 아무것도 모른다. 트레이 메뉴 맨
         // 위에도 같은 문장이 붙는다 (`menu::model`).
-        if let Some(w) = qc_core::app::session::current().warning() {
+        if let Some(w) = self.capture.session_note() {
             qc_warn!("{w}");
         }
         self.ui.flush();

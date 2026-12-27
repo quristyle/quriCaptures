@@ -411,6 +411,11 @@ impl Imp {
         cursor::composite_cursor(image, origin)
     }
 
+    /// Windows 에는 세션이 갈릴 일이 없다. 화면은 늘 읽힌다.
+    pub fn session_note(&self) -> Option<&'static str> {
+        None
+    }
+
     pub fn available_backends(&self) -> Vec<BackendKind> {
         let mut v = Vec::new();
         if self.wgc_ok {

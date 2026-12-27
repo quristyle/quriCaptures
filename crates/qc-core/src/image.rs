@@ -285,6 +285,8 @@ pub enum BackendKind {
     GetImage,
     /// XComposite 이름 붙인 픽스맵 — 가려진 창도 통째로 잡는다.
     Composite,
+    /// `xdg-desktop-portal` — Wayland 에서 컴포지터에게 받는다.
+    Portal,
 
     // ── Windows ──
     /// Windows.Graphics.Capture — 가속 화면도 검게 나오지 않는다. 기본.
@@ -302,6 +304,7 @@ impl BackendKind {
             BackendKind::Shm => "MIT-SHM",
             BackendKind::GetImage => "XGetImage",
             BackendKind::Composite => "XComposite",
+            BackendKind::Portal => "포털(Wayland)",
             BackendKind::Wgc => "WGC",
             BackendKind::DxgiDupl => "DXGI 중복화",
             BackendKind::Gdi => "GDI",

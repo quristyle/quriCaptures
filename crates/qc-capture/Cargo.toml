@@ -13,6 +13,14 @@ qc-ui.workspace = true
 [target.'cfg(unix)'.dependencies]
 x11rb.workspace = true
 libc.workspace = true
+# Wayland 에서 화면을 받는 길(`portal.rs`)에만 쓴다. Windows 로는 가져가지
+# 않는다 — 거기서는 WGC 가 화면을 직접 준다.
+#
+# 순수 Rust 라 빌드에 시스템 개발 꾸러미가 필요 없고, `.deb` 의 Depends 도
+# 늘지 않는다. D-Bus 신호를 직접 다루는 쪽은 한 번 놓치면 캡처가 멎으므로
+# 글자 파싱(gdbus 호출)으로 때우지 않았다.
+zbus = { version = "4.4.0", default-features = false, features = ["blocking", "async-io"] }
+image.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
