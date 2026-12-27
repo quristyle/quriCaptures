@@ -683,15 +683,7 @@ impl Backend {
                 mods: mods_from(u16::from(e.state)),
             },
             XEvent::FocusOut(e) => {
-                use x11rb::protocol::xproto::NotifyMode;
-                // 우리가 입력을 잡거나 놓을 때도 FocusOut 이 온다(GRAB /
-                // UNGRAB). 그것은 "포커스를 잃었다"가 아니라 잡는 행위
-                // **자체의 부산물**이다.
-                //
-                // 가리지 않고 올렸더니, 오른쪽 클릭 메뉴가 입력을 잡는
-                // 그 순간 이전 창의 FocusOut 이 메뉴에게 날아들어 **뜨자마자
-                // 닫혔다.** 선택 오버레이도 같은 길에 있었다.
-                if matches!(e.mode, NotifyMode::GRAB | NotifyMode::UNGRAB) {
+                if !focus_loss_is_real(e.mode) {
                     return None;
                 }
                 Event::FocusLost { window: id(e.event) }
@@ -699,6 +691,29 @@ impl Backend {
             _ => return None,
         })
     }
+}
+
+/// 이 `FocusOut` 을 **정말 포커스를 잃은 것**으로 볼 것인가.
+///
+/// 셋은 아니다.
+///
+/// `GRAB`·`UNGRAB` 은 우리가 입력을 잡거나 놓는 **행위 자체의 부산물**이다.
+/// 가리지 않고 올렸더니 오른쪽 클릭 메뉴가 입력을 잡는 그 순간 이전 창의
+/// FocusOut 이 메뉴에게 날아들어 **뜨자마자 닫혔다.**
+///
+/// `WHILE_GRABBED` 는 **우리가 입력을 쥔 동안** 포커스만 딴 데로 간 것이다.
+/// 포커스가 어디로 갔든 키와 클릭은 그랩을 쥔 우리에게 온다 — 잃은 것이
+/// 없다. 우분투 26.04(GNOME 50, Xwayland)에서 하위 메뉴를 띄우는 순간
+/// mutter 가 X 포커스를 자기 창으로 옮기면서 이것을 보냈고, 메뉴는 하위
+/// 메뉴를 펴자마자 통째로 접혔다. 재 보니 포커스는 우리 창도 아닌
+/// 0x400003(mutter 쪽)으로 갔다 — "우리 창끼리 옮겼나"로는 가려낼 수 없다.
+///
+/// 남는 것은 `NORMAL` 뿐이고, 그것이 **아무도 잡고 있지 않은 동안 포커스가
+/// 진짜로 떠난** 경우다. 메뉴와 선택 오버레이는 둘 다 입력을 잡고 쓰므로
+/// (`grab_input`), 잡는 데 실패한 때만 이 신호에 기댄다.
+fn focus_loss_is_real(mode: x11rb::protocol::xproto::NotifyMode) -> bool {
+    use x11rb::protocol::xproto::NotifyMode;
+    !matches!(mode, NotifyMode::GRAB | NotifyMode::UNGRAB | NotifyMode::WHILE_GRABBED)
 }
 
 fn button_from(detail: u8) -> Option<MouseButton> {
@@ -744,5 +759,28 @@ fn key_from_keysym(sym: u32) -> Key {
             Key::Char((s as u8 as char).to_ascii_lowercase())
         }
         _ => Key::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use x11rb::protocol::xproto::NotifyMode;
+
+    /// 잡고 놓는 행위의 부산물과, **잡고 있는 동안의** 포커스 이동은
+    /// 포커스를 잃은 것이 아니다. 셋 중 하나라도 새어 나가면 메뉴가 뜨자마자
+    /// 또는 하위 메뉴를 펴자마자 접힌다 — 둘 다 실제로 났다.
+    #[test]
+    fn 잡는_동안의_포커스_이동은_잃은_것이_아니다() {
+        for mode in [NotifyMode::GRAB, NotifyMode::UNGRAB, NotifyMode::WHILE_GRABBED] {
+            assert!(!focus_loss_is_real(mode), "{mode:?} 를 잃은 것으로 친다");
+        }
+    }
+
+    /// 아무도 잡고 있지 않을 때 떠난 것만 진짜다. 이것까지 걸러 내면 화면을
+    /// 덮은 선택 오버레이가 입력을 못 잡은 채로 영영 남는다.
+    #[test]
+    fn 아무도_안_잡은_동안_떠난_것은_진짜다() {
+        assert!(focus_loss_is_real(NotifyMode::NORMAL));
     }
 }
