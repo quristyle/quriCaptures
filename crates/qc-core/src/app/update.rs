@@ -13,11 +13,15 @@
 //! |---|---|---|
 //! | Windows zip 을 푼 것 | 어디든 | 된다 |
 //! | 리눅스 `.tar.gz` + `install.sh` | `~/.local/bin` | 된다 |
-//! | 리눅스 `.deb` | `/usr/lib/quricapture` | **안 된다** (root 가 필요) |
+//! | 리눅스 `.deb` | `/usr/lib/quricapture` | 된다 (`pkexec` 로 묻고 `apt`) |
 //!
 //! `.deb` 로 깔았으면 `apt` 가 주인이다. 거기에 파일을 덮어쓰면 패키지
-//! 관리자가 모르는 상태가 되고, 다음 `apt upgrade` 가 되돌려 놓는다.
-//! 그래서 [`install_kind`] 가 그 경우를 가려내고 **대신 할 일을 말해 준다**.
+//! 관리자가 모르는 상태가 되고, 다음 `apt upgrade` 가 되돌려 놓는다. 그래서
+//! 덮어쓰는 대신 **새 꾸러미를 `apt` 에게 넘긴다** — [`install_kind`] 가 그
+//! 자리를 [`Install::Package`] 로 가려내고, 올리는 길은 `pkexec` 를 거친다.
+//! 비밀번호를 받는 창은 폴킷이 띄우고 우리는 그 값을 만지지 않는다.
+//! 사람이 눌렀을 때만 그 길로 간다 — 자동으로 돌면 아무도 부탁하지 않았는데
+//! 비밀번호 창이 뜬다.
 //!
 //! ## 왜 새 실행 파일을 바로 덮어쓰지 않나
 //!
@@ -121,6 +125,8 @@ pub struct Release {
     pub asset: Option<Asset>,
     /// 체크섬 목록. 없으면 크기만 보고 넘어간다.
     pub sums: Option<Asset>,
+    /// `apt` 에게 넘길 꾸러미. 리눅스 릴리스에만 있다.
+    pub deb: Option<Asset>,
 }
 
 impl Release {
@@ -128,6 +134,9 @@ impl Release {
         self.version > current()
     }
 }
+
+/// `apt` 에게 넘길 꾸러미의 이름 꼬리. `release.yml` 의 이름 규칙과 짝이다.
+pub const DEB_SUFFIX: &str = "_ubuntu24_amd64.deb";
 
 /// 이 OS 의 묶음 파일 이름 꼬리. `release.yml` 의 이름 규칙과 짝이다.
 pub fn asset_suffix() -> &'static str {
@@ -163,6 +172,7 @@ pub fn parse_release(json: &str) -> Result<Release, String> {
 
     let mut asset = None;
     let mut sums = None;
+    let mut deb = None;
     if let Some(list) = v["assets"].as_array() {
         for a in list {
             let name = a["name"].as_str().unwrap_or("").to_string();
@@ -176,6 +186,8 @@ pub fn parse_release(json: &str) -> Result<Release, String> {
                 asset = Some(item);
             } else if name == "SHA256SUMS.txt" {
                 sums = Some(item);
+            } else if name.ends_with(DEB_SUFFIX) {
+                deb = Some(item);
             }
         }
     }
@@ -187,6 +199,7 @@ pub fn parse_release(json: &str) -> Result<Release, String> {
         version,
         asset,
         sums,
+        deb,
     })
 }
 
@@ -211,21 +224,68 @@ pub fn hash_of(sums: &str, name: &str) -> Option<String> {
 pub enum Install {
     /// 우리가 바꿔도 되는 자리.
     Portable(PathBuf),
-    /// 패키지 관리자가 주인인 자리. 이유를 들고 있다.
+    /// `dpkg` 가 주인인 자리. 파일을 덮어쓰는 대신 **새 `.deb` 를 `apt` 에게
+    /// 넘겨** 올린다. 그 길은 root 가 필요해서 `pkexec` 가 비밀번호를 묻는다.
+    Package(PathBuf),
+    /// 손댈 수 없는 자리. 이유를 들고 있다.
     Managed { dir: PathBuf, why: String },
+}
+
+impl Install {
+    /// 받아서 바꾸는 길이 열려 있나. [`Install::Package`] 도 열려 있다 —
+    /// 다만 비밀번호를 한 번 묻는다.
+    pub fn can_update(&self) -> bool {
+        !matches!(self, Install::Managed { .. })
+    }
+
+    /// 묻지 않고 **스스로** 바꿔도 되나. `.deb` 는 아니다 — 아무도 부탁하지
+    /// 않았는데 비밀번호 창이 뜨면 그것이 더 놀랍다.
+    pub fn can_update_silently(&self) -> bool {
+        matches!(self, Install::Portable(_))
+    }
+
+    pub fn why_blocked(&self) -> Option<&str> {
+        match self {
+            Install::Managed { why, .. } => Some(why),
+            _ => None,
+        }
+    }
+}
+
+/// 이 프로그램의 실행 파일 자리. **뜰 때 한 번 기억하고 그것만 쓴다.**
+///
+/// `current_exe()` 를 그때그때 부르면 안 된다. 리눅스에서 그것은 경로가
+/// 아니라 **열어 둔 파일 그 자체**를 가리킨다(`/proc/self/exe`). 갈아
+/// 끼우면서 옛 파일을 `.old-update` 로 밀면 그 뒤로는 밀어 둔 자리를
+/// 돌려주고, `.deb` 로 올리면 파일이 아예 지워져 `(deleted)` 가 붙는다.
+/// 그대로 다시 띄우면 **옛 판이 다시 뜨거나, 아무것도 안 뜬다.**
+pub fn exe_path() -> PathBuf {
+    EXE_PATH.get_or_init(|| std::env::current_exe().unwrap_or_default()).clone()
+}
+
+static EXE_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// 뜨자마자 한 번 불러 [`exe_path`] 를 굳힌다. 갈아 끼운 **뒤에** 처음
+/// 부르면 이미 늦다.
+pub fn remember_exe() {
+    let _ = exe_path();
 }
 
 /// 지금 실행 파일이 어디서 돌고 있고, 그 자리를 우리가 바꿔도 되는지.
 pub fn install_kind() -> Install {
-    let exe = match std::env::current_exe() {
-        Ok(p) => p,
-        Err(e) => {
-            return Install::Managed {
-                dir: PathBuf::new(),
-                why: format!("실행 파일 자리를 알지 못합니다: {e}"),
-            }
-        }
-    };
+    let exe = exe_path();
+    if exe.as_os_str().is_empty() {
+        return Install::Managed {
+            dir: PathBuf::new(),
+            why: "실행 파일 자리를 알지 못합니다".into(),
+        };
+    }
+    install_kind_at(&exe)
+}
+
+/// [`install_kind`] 의 속. 실행 파일 자리를 받아서 판정만 한다 — 진짜
+/// 설치본을 가리켜 시험할 수 있도록 떼어 두었다.
+pub fn install_kind_at(exe: &Path) -> Install {
     let dir = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
 
     // 패키지가 깔리는 자리는 손대지 않는다. root 로 돌고 있어 **쓸 수
@@ -233,9 +293,12 @@ pub fn install_kind() -> Install {
     let s = dir.to_string_lossy();
     for prefix in ["/usr/lib/", "/usr/bin", "/usr/local/lib/", "/opt/"] {
         if s.starts_with(prefix) {
-            return Install::Managed {
-                dir,
-                why: "패키지로 깔린 자리입니다. 새 .deb 를 받아 apt 로 올려 주세요.".into(),
+            // 덮어쓰지 않는다 — root 로 돌아 쓸 수 있더라도 다음
+            // `apt upgrade` 가 되돌려 놓는다. 대신 새 `.deb` 를 `apt` 에게
+            // 넘길 수 있으면 그 길로 간다.
+            return match deb_route(exe) {
+                Ok(()) => Install::Package(dir),
+                Err(why) => Install::Managed { dir, why },
             };
         }
     }
@@ -244,6 +307,43 @@ pub fn install_kind() -> Install {
         return Install::Managed { dir, why: format!("이 폴더에 쓸 수 없습니다: {e}") };
     }
     Install::Portable(dir)
+}
+
+/// `.deb` 로 깔린 것을 `apt` 로 올릴 수 있나. 안 되면 왜 안 되는지 돌려준다.
+///
+/// 셋 다 있어야 한다 — **그 실행 파일이 정말 패키지의 것**이고(손으로
+/// `/opt` 에 풀어 둔 것을 `apt` 로 올리면 엉뚱한 자리에 새로 깔린다),
+/// 비밀번호를 받아 줄 `pkexec` 가 있고, 올릴 `apt-get` 이 있어야 한다.
+#[cfg(not(windows))]
+fn deb_route(exe: &Path) -> Result<(), String> {
+    let manual = "패키지로 깔린 자리입니다. 새 .deb 를 받아 apt 로 올려 주세요.";
+    if !owned_by_dpkg(exe) {
+        return Err(manual.into());
+    }
+    for tool in ["/usr/bin/pkexec", "/usr/bin/apt-get"] {
+        if !Path::new(tool).exists() {
+            return Err(format!("{manual} ({tool} 가 없습니다)"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn deb_route(_exe: &Path) -> Result<(), String> {
+    Err("패키지로 깔린 자리입니다.".into())
+}
+
+/// `dpkg -S` 가 이 파일의 주인을 안다면 패키지로 깔린 것이다.
+#[cfg(not(windows))]
+fn owned_by_dpkg(exe: &Path) -> bool {
+    std::process::Command::new("dpkg")
+        .arg("-S")
+        .arg(exe)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 fn writable(dir: &Path) -> Result<(), String> {
@@ -267,6 +367,7 @@ fn work_dir() -> PathBuf {
 pub fn install(rel: &Release, on: net::OnProgress<'_>) -> Result<(), String> {
     let dir = match install_kind() {
         Install::Portable(d) => d,
+        Install::Package(_) => return install_deb(rel, on),
         Install::Managed { why, .. } => return Err(why),
     };
     let asset = rel.asset.as_ref().ok_or("이 OS 용 묶음이 릴리스에 없습니다")?;
@@ -298,6 +399,75 @@ pub fn install(rel: &Release, on: net::OnProgress<'_>) -> Result<(), String> {
 
     // ── 갈아 끼우기 ──
     swap(&found, &dir)
+}
+
+/// `.deb` 로 깔린 것을 `apt` 로 올린다. 파일을 우리가 옮기지 않는다 —
+/// 꾸러미를 받아 확인한 뒤 `apt-get` 에게 넘기고 빠진다.
+///
+/// 그 자리는 root 만 쓸 수 있어 `pkexec` 를 거친다. 비밀번호를 받는 창은
+/// 폴킷이 띄우고 **우리는 그 값을 보지도 만지지도 않는다.** 사람이 창을
+/// 닫으면(코드 126) 아무 일도 없었던 것으로 돌아간다.
+#[cfg(not(windows))]
+fn install_deb(rel: &Release, on: net::OnProgress<'_>) -> Result<(), String> {
+    let asset = rel
+        .deb
+        .as_ref()
+        .ok_or("릴리스에 .deb 꾸러미가 없습니다. 받는 곳에서 직접 받아 주세요.")?;
+
+    let work = work_dir();
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+
+    let pack = work.join(&asset.name);
+    qc_info!("업데이트 꾸러미를 내려받습니다: {}", asset.name);
+    let got = net::download(&asset.url, &pack, on)?;
+    if asset.size > 0 && got != asset.size {
+        return Err(format!("크기가 다릅니다 (받은 {got}, 알려진 {})", asset.size));
+    }
+    verify(rel, &pack, &asset.name)?;
+
+    // root 가 읽어야 한다. 받은 파일은 기본이 0600 이다.
+    let _ = std::fs::set_permissions(&pack, std::os::unix::fs::PermissionsExt::from_mode(0o644));
+
+    qc_info!("apt 에게 넘깁니다 (비밀번호를 묻습니다)");
+    let out = std::process::Command::new("/usr/bin/pkexec")
+        .arg("/usr/bin/apt-get")
+        .arg("install")
+        .arg("-y")
+        // 깔아 둔 설정 파일은 그대로 둔다. 물어보면 아무도 못 본다.
+        .arg("-o")
+        .arg("Dpkg::Options::=--force-confold")
+        .arg(&pack)
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .output()
+        .map_err(|e| format!("pkexec 를 돌리지 못했습니다: {e}"))?;
+
+    if out.status.success() {
+        qc_info!("{} 으로 올렸습니다", rel.version);
+        let _ = std::fs::remove_file(&pack);
+        return Ok(());
+    }
+
+    // 126 은 사람이 비밀번호 창을 닫은 것이고, 127 은 폴킷이 아예 못 뜬
+    // 것이다(원격 세션 등). 둘은 고장이 아니라 사정이라 그대로 적는다.
+    Err(match out.status.code() {
+        Some(126) => "비밀번호를 받지 못해 그만두었습니다.".into(),
+        Some(127) => "권한을 올리지 못했습니다. 받는 곳에서 받아 직접 깔아 주세요.".into(),
+        _ => {
+            let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let why = why.lines().last().unwrap_or("").trim().to_string();
+            if why.is_empty() {
+                "apt 가 꾸러미를 올리지 못했습니다.".into()
+            } else {
+                format!("apt 가 꾸러미를 올리지 못했습니다\n{why}")
+            }
+        }
+    })
+}
+
+#[cfg(windows)]
+fn install_deb(_rel: &Release, _on: net::OnProgress<'_>) -> Result<(), String> {
+    Err("이 자리에서는 쓸 수 없습니다".into())
 }
 
 /// `SHA256SUMS.txt` 가 있으면 대조한다. 없으면 크기까지만 본 것으로
@@ -567,7 +737,9 @@ impl Updater {
     /// 부탁하지 않은 일이라, 망이 한 번 끊겼다고 설정 창에 빨간 글씨를
     /// 띄워 둘 일은 아니다 — 손으로 누르는 길은 그대로 보여 준다.
     pub fn auto(&self) {
-        if !matches!(install_kind(), Install::Portable(_)) {
+        // `.deb` 는 여기로 오지 않는다. 올리는 길은 있지만 비밀번호를
+        // 묻는 길이라, 아무도 부탁하지 않았는데 창이 뜨면 안 된다.
+        if !install_kind().can_update_silently() {
             return;
         }
         if self.busy.swap(true, Ordering::SeqCst) {
@@ -634,14 +806,23 @@ impl Updater {
                 Ok(rel) if rel.is_newer() => {
                     // 받을 묶음이 없으면 받는 시늉도 하지 않는다. 이 OS 용
                     // 자산이 빠진 릴리스가 실제로 있었다.
-                    if rel.asset.is_none() {
+                    // 받을 것이 자리마다 다르다 — `.deb` 로 깔렸으면 꾸러미다.
+                    let kind = install_kind();
+                    let want = if matches!(kind, Install::Package(_)) {
+                        rel.deb.as_ref()
+                    } else {
+                        rel.asset.as_ref()
+                    };
+                    if let Some(why) = kind.why_blocked() {
+                        Phase::Failed(why.to_string())
+                    } else if want.is_none() {
                         Phase::Failed(format!(
-                            "{} 릴리스에 이 OS 용 묶음이 없습니다. 받는 곳에서 직접 받아 주세요.",
+                            "{} 릴리스에 이 자리에서 쓸 묶음이 없습니다. 받는 곳에서 직접 받아 주세요.",
                             rel.version
                         ))
                     } else {
                         let version = rel.version;
-                        let total = rel.asset.as_ref().map(|a| a.size).unwrap_or(0);
+                        let total = want.map(|a| a.size).unwrap_or(0);
                         Self::set(&phase, &gen, &wake, Phase::Downloading { got: 0, total });
                         let (p2, g2, w2) = (phase.clone(), gen.clone(), wake.clone());
                         let mut last = 0u64;
@@ -689,7 +870,10 @@ pub const AUTO_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6 
 
 /// 새 실행 파일로 다시 시작한다. 부르는 쪽은 곧바로 자기 루프를 끝내야 한다.
 pub fn restart() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = exe_path();
+    if exe.as_os_str().is_empty() {
+        return Err("실행 파일 자리를 알지 못해 다시 시작하지 못했습니다".into());
+    }
     std::process::Command::new(exe)
         .spawn()
         .map(|_| ())
@@ -769,7 +953,40 @@ mod tests {
     fn 자산이_없는_릴리스도_읽힌다() {
         let r = parse_release(r#"{"tag_name":"v9.9.9","assets":[]}"#).unwrap();
         assert!(r.asset.is_none());
+        assert!(r.deb.is_none());
         assert!(r.is_newer());
+    }
+
+    /// 실행 파일 자리는 **한 번 굳으면 안 바뀐다.** 갈아 끼우면 옛 파일이
+    /// `.old-update` 로 밀리고 `.deb` 로 올리면 아예 지워지는데, 그때
+    /// `current_exe()` 는 밀어 둔 자리나 `… (deleted)` 를 돌려준다. 그대로
+    /// 다시 띄우면 옛 판이 뜨거나 아무것도 안 뜬다.
+    #[test]
+    fn 실행_파일_자리는_굳는다() {
+        remember_exe();
+        let a = exe_path();
+        assert!(!a.as_os_str().is_empty());
+        assert_eq!(a, exe_path(), "물을 때마다 달라지면 안 된다");
+    }
+
+    #[test]
+    fn 자리마다_할_수_있는_일이_다르다() {
+        let portable = Install::Portable("/home/x/.local/bin".into());
+        assert!(portable.can_update());
+        assert!(portable.can_update_silently());
+        assert!(portable.why_blocked().is_none());
+
+        // `.deb` — 올릴 수는 있지만 **묻고 나서**다. 자동으로 돌면 아무도
+        // 부탁하지 않았는데 비밀번호 창이 뜬다.
+        let pkg = Install::Package("/usr/lib/quricapture".into());
+        assert!(pkg.can_update());
+        assert!(!pkg.can_update_silently());
+        assert!(pkg.why_blocked().is_none(), "막힌 것이 아니라 묻는 것이다");
+
+        let managed = Install::Managed { dir: "/opt/x".into(), why: "그래서".into() };
+        assert!(!managed.can_update());
+        assert!(!managed.can_update_silently());
+        assert_eq!(managed.why_blocked(), Some("그래서"));
     }
 
     #[test]

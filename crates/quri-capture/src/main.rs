@@ -89,6 +89,9 @@ fn main() -> ExitCode {
     qc_core::common::console::attach_if_cli();
     Logger::init("capture");
     qc_core::common::install_panic_hook("capture");
+    // 갈아 끼우기 전에 굳힌다. 갈아 끼운 뒤에 처음 물으면 밀어 둔 옛
+    // 파일이나 지워진 자리를 가리킨다.
+    update::remember_exe();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     for a in &args {

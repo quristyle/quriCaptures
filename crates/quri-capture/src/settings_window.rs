@@ -1179,20 +1179,25 @@ impl SettingsWindow {
         // 스스로 갈아 끼울 수 없는 설치인지 **먼저** 말한다. 받아 놓고
         // 마지막에 "못 바꿉니다" 라고 하면 시간만 버린다.
         let kind = self.install_kind.get_or_insert_with(update::install_kind);
-        let blocked = match kind {
-            update::Install::Portable(_) => None,
-            update::Install::Managed { why, .. } => Some(why.clone()),
-        };
+        let blocked = kind.why_blocked().map(str::to_string);
+        // `.deb` 는 **눌렀을 때만** 올린다. 자동으로 돌면 아무도 부탁하지
+        // 않았는데 비밀번호 창이 뜬다.
+        let auto_ok = kind.can_update_silently();
+        let kind_can_update = kind.can_update();
+        let deb = matches!(kind, update::Install::Package(_));
 
         // 스스로 바꿀 수 없는 자리에서는 **끄고 잠근다.** 켜 두어도 아무
         // 일도 일어나지 않는데 켜 보이면, 안 올라오는 까닭을 엉뚱한 데서
         // 찾게 된다.
         self.checkbox(pm, fonts, Id::AutoUpdate, w::rect(fx, y, fw, check_h()),
             "새 버전으로 자동으로 바꿉니다",
-            self.draft.auto_update && blocked.is_none(), blocked.is_none());
+            self.draft.auto_update && auto_ok, auto_ok);
         y += check_h();
-        self.hint(pm, fonts, fx, y,
-            "받아서 갈아 끼우고 다시 뜹니다. 핀·창이 떠 있으면 손이 빌 때까지 기다립니다.");
+        self.hint(pm, fonts, fx, y, if deb {
+            "패키지로 깔린 자리라 자동으로는 안 바꿉니다. 아래 단추로 올립니다."
+        } else {
+            "받아서 갈아 끼우고 다시 뜹니다. 핀·창이 떠 있으면 손이 빌 때까지 기다립니다."
+        });
         y += theme::px(18.0) + row_gap();
 
         self.label(pm, fonts, "상태", y);
@@ -1235,7 +1240,7 @@ impl SettingsWindow {
         //
         // 스스로 바꿀 수 없는 자리에서는 그리지 않는다 — `.deb` 는 받아 봐야
         // 놓을 데가 없고, 그 까닭은 바로 아래 줄에 적힌다.
-        if blocked.is_none() {
+        if kind_can_update {
             let label = match &phase {
                 Phase::Checking => "확인하는 중…".to_string(),
                 Phase::Downloading { got, total } if *total > 0 => {
@@ -1249,8 +1254,11 @@ impl SettingsWindow {
             // 되고, 그때 눌러도 `update_now` 가 스스로 접는다(`busy`).
             self.button(pm, fonts, Id::UpdateNow, w::rect(fx, y, fw, row()), &label, true);
             y += row() + theme::px(4.0);
-            self.hint(pm, fonts, fx, y - sc,
-                "누르면 확인하고, 받고, 갈아 끼우고, 새 판으로 다시 뜹니다.");
+            self.hint(pm, fonts, fx, y - sc, if deb {
+                "누르면 받아서 apt 로 올리고 다시 뜹니다. 비밀번호를 한 번 묻습니다."
+            } else {
+                "누르면 확인하고, 받고, 갈아 끼우고, 새 판으로 다시 뜹니다."
+            });
             y += theme::px(18.0) + theme::px(4.0);
         }
 
@@ -1302,14 +1310,24 @@ impl SettingsWindow {
         if let Phase::Found(rel) = &phase {
             y += theme::px(6.0);
             self.label(pm, fonts, "할 일", y);
-            if rel.asset.is_none() {
-                text(pm, fx, y, "이 OS 용 묶음이 릴리스에 없습니다.", true);
+            // 받을 것이 자리마다 다르다 — `.deb` 는 꾸러미를, 그 밖은
+            // 묶음을 받는다. 크기도 그 둘이 다르다.
+            let want = if deb { rel.deb.as_ref() } else { rel.asset.as_ref() };
+            if want.is_none() {
+                text(pm, fx, y,
+                    if deb { "릴리스에 .deb 꾸러미가 없습니다." } else { "이 OS 용 묶음이 릴리스에 없습니다." },
+                    true);
             } else if blocked.is_some() {
                 text(pm, fx, y, "직접 받아서 바꿔 주세요.", true);
             } else if !busy {
-                let size = rel.asset.as_ref().map(|a| a.size).unwrap_or(0);
+                let size = want.map(|a| a.size).unwrap_or(0);
+                let label = if deb {
+                    format!("받아서 apt 로 올리기 ({:.1} MB)", mb(size))
+                } else {
+                    format!("내려받아 바꾸기 ({:.1} MB)", mb(size))
+                };
                 self.button(pm, fonts, Id::InstallUpdate, w::rect(fx, y, half, row()),
-                    &format!("내려받아 바꾸기 ({:.1} MB)", mb(size)), true);
+                    &label, true);
             }
             // 「직접 다운로드 받기」는 위 「받는 곳」 줄에 늘 있다. 여기에
             // 또 그리면 같은 Id 가 컨트롤 목록에 두 번 들어가 hover 가
@@ -1508,6 +1526,7 @@ mod tests {
             published: String::new(),
             asset: None,
             sums: None,
+            deb: None,
         }))
     }
 
