@@ -11,6 +11,7 @@
 //! 으로 돌아온다.
 
 use qc_core::app::settings::Settings;
+use qc_core::app::update::Version;
 use qc_core::common::paths;
 use qc_ui::tray::{TrayItem, TrayModel};
 use qc_ui::HotkeyId;
@@ -117,6 +118,8 @@ pub enum TrayCommand {
     CloseAllPins,
     ShowSettings,
     OpenSaveFolder,
+    /// 받아 둔 새 판으로 다시 뜬다.
+    RestartForUpdate,
     Quit,
 }
 
@@ -160,6 +163,7 @@ pub mod id {
     /// 세션 경고 줄. **누르는 것이 아니라 읽는 것**이라 `command_for` 가
     /// 할 일을 돌려주지 않는 유일한 번호다. 0 은 구분선이 쓰므로 따로 둔다.
     pub const SESSION_WARNING: u32 = 52;
+    pub const RESTART_FOR_UPDATE: u32 = 53;
 }
 
 /// 지연 캡처 한 가지 — 몇 초 뒤에 무엇을.
@@ -209,6 +213,11 @@ pub struct MenuState<'a> {
     /// `model` 이 직접 환경변수를 읽지 않고 **받아서** 쓴다. 안 그러면
     /// 메뉴가 돌리는 장비에 따라 달라져서 시험이 환경을 타게 된다.
     pub session_warning: Option<&'static str>,
+    /// 자동 업데이트가 받아 둔 판. 다시 시작하면 이것이 돈다.
+    ///
+    /// `session_warning` 과 같은 사정으로 **받아서** 쓴다 — `model` 이
+    /// 스스로 알아보면 메뉴가 돌리는 장비를 타서 시험할 수 없다.
+    pub update_ready: Option<Version>,
 }
 
 /// 고른 번호를 할 일로. 모르는 번호면 `None`.
@@ -231,6 +240,7 @@ pub fn command_for(item: u32, from_menu: bool) -> Option<TrayCommand> {
         id::OPEN_EDITOR => C::OpenEditor,
         id::CLOSE_PINS => C::CloseAllPins,
         id::OPEN_FOLDER => C::OpenSaveFolder,
+        id::RESTART_FOR_UPDATE => C::RestartForUpdate,
         id::SETTINGS => C::ShowSettings,
         id::QUIT => C::Quit,
         _ => return None,
@@ -260,9 +270,20 @@ pub fn model(state: &MenuState<'_>) -> TrayModel {
     lines.push(String::new());
     lines.push(format!("저장 위치  {}", paths::shrink_tilde(&s.save_dir())));
 
+    if let Some(v) = state.update_ready {
+        lines.push(String::new());
+        lines.push(format!("{v} 로 바꿀 준비가 됐습니다 — 손이 비면 다시 뜹니다"));
+    }
+
     let mut menu = Vec::new();
     if let Some(w) = session_warning {
         menu.push(TrayItem::new(id::SESSION_WARNING, format!("⚠ {w}")).enabled(false));
+        menu.push(TrayItem::separator());
+    }
+    // 받아 둔 것이 있으면 **맨 위**다. 손이 빌 때까지 기다리는 것이
+    // 기본이고, 이것은 **지금** 바꾸려는 사람을 위한 자리다.
+    if let Some(v) = state.update_ready {
+        menu.push(TrayItem::new(id::RESTART_FOR_UPDATE, format!("지금 {v} 로 바꾸기")));
         menu.push(TrayItem::separator());
     }
     menu.extend([
@@ -404,6 +425,13 @@ mod tests {
     }
 
     fn demo_model_on(session_warning: Option<&'static str>) -> TrayModel {
+        demo_model_with(session_warning, None)
+    }
+
+    fn demo_model_with(
+        session_warning: Option<&'static str>,
+        update_ready: Option<Version>,
+    ) -> TrayModel {
         let settings = Settings::default();
         model(&MenuState {
             settings: &settings,
@@ -412,7 +440,40 @@ mod tests {
             has_last_region: true,
             editor_running: false,
             session_warning,
+            update_ready,
         })
+    }
+
+    /// 받아 둔 것이 없으면 그 줄도 그 항목도 없어야 한다. 늘 보이면
+    /// 「다시 시작」이 무엇을 적용하는지 알 수 없다.
+    #[test]
+    fn 받아_둔_것이_없으면_다시_시작_항목도_없다() {
+        let m = demo_model_with(None, None);
+        assert!(!m.menu.iter().any(|it| it.id == id::RESTART_FOR_UPDATE));
+        assert!(!m.tooltip_body.contains("바꿀 준비가 됐습니다"));
+    }
+
+    /// 받아 두었으면 **맨 위**다. 설정 창을 열어 탭을 찾아 들어가지 않아도
+    /// 한 번에 적용할 수 있어야 한다.
+    #[test]
+    fn 받아_두었으면_맨_위에_다시_시작이_선다() {
+        let m = demo_model_with(None, Some(Version(9, 9, 9)));
+        let first = m.menu.first().expect("메뉴가 비었다");
+        assert_eq!(first.id, id::RESTART_FOR_UPDATE);
+        assert!(first.label.contains("9.9.9"), "{}", first.label);
+        assert_eq!(command_for(id::RESTART_FOR_UPDATE, true), Some(TrayCommand::RestartForUpdate));
+        assert!(m.tooltip_body.contains("9.9.9"));
+    }
+
+    /// 쓸 수 없는 자리 경고가 먼저다. 그것은 **지금 찍으면 검게 나온다**는
+    /// 말이라, 다시 시작 안내보다 급하다.
+    #[test]
+    fn 세션_경고가_다시_시작보다_위다() {
+        let m = demo_model_with(Some("시험용 경고"), Some(Version(9, 9, 9)));
+        let ids: Vec<u32> = m.menu.iter().map(|it| it.id).collect();
+        let warn = ids.iter().position(|&i| i == id::SESSION_WARNING).expect("경고가 없다");
+        let restart = ids.iter().position(|&i| i == id::RESTART_FOR_UPDATE).expect("항목이 없다");
+        assert!(warn < restart, "{ids:?}");
     }
 
     /// 메뉴에서 **고를 수 있는 것은 전부** 할 일로 돌아와야 한다. 번호를

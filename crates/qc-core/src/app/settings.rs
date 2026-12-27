@@ -172,6 +172,22 @@ pub struct Settings {
     /// `.desktop`을 실제로 써 둔다(quri-capture `App::new`).
     pub autostart: bool,
 
+    /// 새 버전을 스스로 내려받아 갈아 끼우고 **그 판으로 바꿔 뜬다.**
+    ///
+    /// 바꿔 뜨는 것까지 한다. 다만 **손이 빌 때를 기다린다** — 핀·히스토리·
+    /// 설정 창이 떠 있거나 지연 캡처를 기다리는 중이면 미룬다. 다시 뜨는
+    /// 것은 이 프로세스가 사라지는 일이라, 그 창들이 함께 닫힌다.
+    /// 기다리는 동안에도 새 실행 파일은 이미 자리에 있어서, 조건이 영영
+    /// 안 맞아도 다음에 뜰 때부터는 새것이 돈다.
+    ///
+    /// `.deb` 로 깔았으면 켜 두어도 아무 일도 하지 않는다 — 그 자리는
+    /// `apt` 가 주인이다 (`update::install_kind`).
+    ///
+    /// 기본값이 켬인 이유는 **고친 것이 닿지 않기 때문**이다. 트레이에
+    /// 조용히 떠 있는 프로그램이라 설정 창을 열 일이 거의 없고, 열어서
+    /// 「새 버전 확인」을 누르는 일은 더 없다.
+    pub auto_update: bool,
+
     #[serde(with = "hotkey_serde")]
     pub hotkey_region: Hotkey,
     #[serde(with = "hotkey_serde")]
@@ -225,6 +241,7 @@ impl Default for Settings {
             grab_desktop_hotkeys: true,
             released_bindings: Vec::new(),
             autostart: true,
+            auto_update: true,
 
             hotkey_region: hotkey::DEFAULT_REGION,
             hotkey_monitor: hotkey::DEFAULT_MONITOR,
@@ -627,6 +644,22 @@ mod tests {
         // 다음에 뜰 때 기본값이 되살아나지 않는다.
         let off: Settings = serde_json::from_str(r#"{"hotkey_hangul": ""}"#).unwrap();
         assert!(!off.hotkey_hangul.enabled());
+    }
+
+    #[test]
+    fn 자동_업데이트는_기본으로_켜지고_옛_설정도_켜서_읽는다() {
+        assert!(Settings::default().auto_update);
+
+        // 이 항목이 없던 판의 설정 파일. 기본값이 들어와야 한다 — 올려
+        // 쓰는 사람이 설정 창을 열어 켜지 않아도 다음 판이 닿아야 한다.
+        let older: Settings = serde_json::from_str(r#"{"jpeg_quality": 90}"#).unwrap();
+        assert!(older.auto_update);
+
+        // 끈 것은 끈 채로 남아야 한다. 되살아나면 끈 뜻이 무시된다.
+        let off: Settings = serde_json::from_str(r#"{"auto_update": false}"#).unwrap();
+        assert!(!off.auto_update);
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(!back.auto_update);
     }
 
     #[test]

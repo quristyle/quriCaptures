@@ -83,6 +83,15 @@ pub struct App {
     settings_window: Option<SettingsWindow>,
     pins: PinBoard,
 
+    /// 상주하는 동안의 업데이트 일. 설정 창은 이것을 복제해서 쓴다.
+    updater: qc_core::app::update::Updater,
+    /// 다음 자동 확인 시각. `auto_update` 가 꺼져 있으면 `None`.
+    auto_update_at: Option<Instant>,
+    /// 갈아 끼워 두었고 아직 그 판으로 바꿔 뜨지 못한 것.
+    ///
+    /// 손이 빌 때까지 들고 있는다 — [`App::idle_enough_to_restart`].
+    update_ready: Option<qc_core::app::update::Version>,
+
     /// `직전 영역 다시`가 쓸 좌표.
     last_region: Option<Rect>,
     /// 지연 캡처가 발동할 시각.
@@ -99,6 +108,26 @@ pub struct App {
     editor_hidden: bool,
 
     running: bool,
+}
+
+/// 지금 손에 쥔 것. [`can_restart_now`] 이 보는 전부다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InHand {
+    pub pins: usize,
+    pub settings_open: bool,
+    pub history_open: bool,
+    /// 지연 캡처를 기다리는 중이거나 캡처 테두리가 떠 있다.
+    pub capture_pending: bool,
+    pub editor_running: bool,
+}
+
+/// 다시 떠도 아무것도 잃지 않는가.
+///
+/// `App` 에서 떼어 둔 것은 **시험하기 위해서**다. 이 판정이 틀리면 쓰는
+/// 사람의 핀이나 보고 있던 창이 소리 없이 사라지는데, 창을 띄워 놓고서는
+/// 그 경우를 하나씩 짚어 볼 수 없다.
+pub fn can_restart_now(h: InHand) -> bool {
+    h.pins == 0 && !h.settings_open && !h.history_open && !h.capture_pending && !h.editor_running
 }
 
 impl App {
@@ -152,6 +181,12 @@ impl App {
             notifier,
             hotkeys,
             ime,
+            updater: {
+                let w = waker.clone();
+                qc_core::app::update::Updater::new(std::sync::Arc::new(move || w.wake()))
+            },
+            auto_update_at: None,
+            update_ready: None,
             waker,
             ipc,
             tray: None,
@@ -178,6 +213,7 @@ impl App {
         // 지난 업데이트가 남긴 `.old-update` 를 치운다. 지금은 이미 새것이
         // 돌고 있어 옛것을 잡고 있는 손이 없다.
         update::sweep_leftovers();
+        app.schedule_auto_update(update::AUTO_FIRST_DELAY);
 
         if restarted {
             app.notifier.warn("quriCapture", "자동으로 다시 시작했습니다");
@@ -247,6 +283,7 @@ impl App {
             has_last_region: self.last_region.is_some(),
             editor_running: editor_client::is_running(),
             session_warning: qc_core::app::session::current().warning(),
+            update_ready: self.update_ready,
         })
     }
 
@@ -855,6 +892,8 @@ impl App {
             self.capture.idle_release_at(IDLE_RELEASE),
             // 트레이 한 번 클릭이 확정될 시각.
             self.tray.as_ref().and_then(|t| t.deadline()),
+            // 다음 자동 업데이트 확인.
+            self.auto_update_at,
         ]
         .into_iter()
         .flatten()
@@ -877,9 +916,81 @@ impl App {
         }
         self.capture.release_idle_resources(IDLE_RELEASE);
 
+        if let Some(at) = self.auto_update_at {
+            if now >= at {
+                self.run_auto_update();
+            }
+        }
+        self.collect_auto_update();
+
         // 두 번째 클릭을 기다리던 시간이 지났으면 한 번 클릭으로 친다.
         // `Tray::poll` 이 그 판정을 들고 있으므로 한 번 더 비워 준다.
         self.drain_tray();
+    }
+
+    /// 다음 자동 확인을 잡아 둔다. 꺼져 있으면 잡지 않는다.
+    fn schedule_auto_update(&mut self, after: Duration) {
+        self.auto_update_at =
+            self.settings.auto_update.then(|| Instant::now() + after);
+    }
+
+    /// 자동 확인을 한 번 돌린다.
+    ///
+    /// 캡처를 고르는 중이거나 이미 갈아 끼워 둔 것이 있으면 건너뛰고 다음
+    /// 차례로 미룬다. 받는 동안 디스크와 망을 쓰는데, 영역을 끌고 있는
+    /// 사람에게는 그것이 **끊김으로 보인다.**
+    fn run_auto_update(&mut self) {
+        self.schedule_auto_update(update::AUTO_INTERVAL);
+        if self.update_ready.is_some() || self.pending_capture.is_some() || self.updater.busy() {
+            return;
+        }
+        self.updater.auto();
+    }
+
+    /// 자동 업데이트가 끝났으면 그 사실을 거두고, **그 판으로 바꿔 뜬다.**
+    ///
+    /// 바로 뜨지 않고 [`App::idle_enough_to_restart`] 를 기다린다. 다시
+    /// 뜨는 것은 지금 프로세스가 사라지는 일이라, 손이 가 있는 창이 하나라도
+    /// 있으면 그것이 함께 사라진다.
+    fn collect_auto_update(&mut self) {
+        if self.update_ready.is_none() {
+            let update::Phase::Done(v) = self.updater.phase() else { return };
+            qc_info!("{v} 을 받아 두었습니다 — 손이 비는 대로 그 판으로 바꿔 뜹니다");
+            self.update_ready = Some(v);
+            self.auto_update_at = None;
+            self.refresh_tray();
+        }
+        self.apply_update_if_idle();
+    }
+
+    /// 지금 다시 떠도 아무것도 잃지 않는가.
+    ///
+    /// 다시 뜨면 이 프로세스가 쥔 창이 전부 닫힌다. 핀은 **화면에 붙여 둔
+    /// 그림**이고 히스토리·설정 창은 보고 있는 중이며, 지연 캡처는 아직
+    /// 찍지 않은 약속이다. 편집 창은 다른 프로세스라 살아남지만, 그쪽에
+    /// 손이 가 있다는 것은 지금이 그때가 아니라는 뜻이다.
+    ///
+    /// 조건이 영영 안 맞아도 잃는 것은 없다 — 새 실행 파일은 이미 자리에
+    /// 있어서 다음에 뜰 때 그대로 돈다. 트레이 맨 위의 항목은 **지금**
+    /// 바꾸고 싶은 사람을 위한 것이다.
+    fn idle_enough_to_restart(&self) -> bool {
+        can_restart_now(InHand {
+            pins: self.pins.len(),
+            settings_open: self.settings_window.is_some(),
+            history_open: self.history_window.is_some(),
+            capture_pending: self.pending_capture.is_some() || self.border.is_some(),
+            editor_running: editor_client::is_running(),
+        })
+    }
+
+    fn apply_update_if_idle(&mut self) {
+        let Some(v) = self.update_ready else { return };
+        if !self.idle_enough_to_restart() {
+            return;
+        }
+        qc_info!("{v} 으로 바꿔 다시 뜹니다");
+        self.restart_after_update = true;
+        self.running = false;
     }
 
     /// 우리가 그리는 트레이 메뉴.
@@ -1119,8 +1230,14 @@ impl App {
             || new_settings.hotkey_hangul != self.settings.hotkey_hangul
             || new_settings.grab_desktop_hotkeys != self.settings.grab_desktop_hotkeys;
 
+        let auto_update_changed = new_settings.auto_update != self.settings.auto_update;
+
         self.settings = new_settings;
         self.notifier.set_muted(self.settings.mute_notifications);
+        // 켠 사람은 **지금** 확인되기를 바란다. 여섯 시간 뒤가 아니라.
+        if auto_update_changed && self.update_ready.is_none() {
+            self.schedule_auto_update(Duration::from_secs(3));
+        }
 
         if let Err(e) = self.settings.save() {
             qc_error!("설정을 저장하지 못했습니다: {e}");
@@ -1270,6 +1387,13 @@ impl App {
                 let _ = paths::ensure_dir(&dir);
                 dialogs::open_path(&dir);
             }
+            TrayCommand::RestartForUpdate => {
+                // 새 실행 파일은 이미 자리에 있다. 자물쇠를 쥔 `main` 이
+                // 띄워야 하므로 여기서는 끝내기만 한다 (`wants_restart`).
+                qc_info!("받아 둔 업데이트를 적용하려고 다시 시작합니다");
+                self.restart_after_update = true;
+                self.running = false;
+            }
             TrayCommand::Quit => {
                 qc_info!("트레이 메뉴에서 종료를 눌렀습니다");
                 self.running = false;
@@ -1380,13 +1504,10 @@ impl App {
             return;
         }
         let screen = self.current_screen();
-        // 업데이트 확인이 끝났을 때 창을 다시 그리게 하려면 루프를 한 번
-        // 깨워야 한다. 없으면 다음에 마우스를 움직일 때까지 「확인 중…」
-        // 에서 멎은 것처럼 보인다.
-        let waker = self.waker.clone();
-        let wake: std::sync::Arc<dyn Fn() + Send + Sync> =
-            std::sync::Arc::new(move || waker.wake());
-        match SettingsWindow::open(&mut self.ui, &self.settings, screen, wake) {
+        // 상주 프로세스가 쥔 것을 넘긴다. 자동 업데이트가 받고 있는 중이면
+        // 창이 그 진행을 그대로 이어서 보여 주고, 「새 버전 확인」은 이미
+        // 바쁘므로 아무 일도 하지 않는다.
+        match SettingsWindow::open(&mut self.ui, &self.settings, screen, self.updater.clone()) {
             Ok(mut sw) => {
                 let id = sw.window();
                 sw.redraw(&mut self.ui, &self.fonts);
@@ -1539,4 +1660,33 @@ fn wait_for_tray_menu_to_close() {
     const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
     qc_debug!("트레이 메뉴가 접히기를 {}ms 기다립니다", SETTLE.as_millis());
     std::thread::sleep(SETTLE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 아무것도 안 쥐고 있으면 바로 바꾼다. 이것이 흔한 경우다 — 트레이에
+    /// 떠 있기만 하고 창은 하나도 없는 상태.
+    #[test]
+    fn 손이_비면_바로_바꾼다() {
+        assert!(can_restart_now(InHand::default()));
+    }
+
+    /// 하나라도 걸려 있으면 미룬다. **어느 하나라도** 가 중요해서, 한 번에
+    /// 하나씩 켜 보며 전부 막는지 본다 — 조건 하나를 빠뜨리면 그 경우에만
+    /// 창이 소리 없이 닫힌다.
+    #[test]
+    fn 쥔_것이_하나라도_있으면_미룬다() {
+        let cases: [(&str, InHand); 5] = [
+            ("핀", InHand { pins: 1, ..Default::default() }),
+            ("설정 창", InHand { settings_open: true, ..Default::default() }),
+            ("히스토리 창", InHand { history_open: true, ..Default::default() }),
+            ("캡처 대기", InHand { capture_pending: true, ..Default::default() }),
+            ("편집 창", InHand { editor_running: true, ..Default::default() }),
+        ];
+        for (what, h) in cases {
+            assert!(!can_restart_now(h), "{what} 이 떠 있는데 바꾸려 든다");
+        }
+    }
 }

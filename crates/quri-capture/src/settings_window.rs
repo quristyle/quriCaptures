@@ -109,6 +109,7 @@ enum Id {
     RecommendHotkeys,
     OpenConfigFile,
     /// 깃허브에 새 버전이 있는지 물어본다.
+    AutoUpdate,
     CheckUpdate,
     /// 찾은 새 버전을 받아 갈아 끼운다.
     InstallUpdate,
@@ -210,15 +211,14 @@ impl SettingsWindow {
     /// `screen` 은 **띄울 모니터**다. 부르는 쪽이 정한다 — 창 층은 커서가
     /// 어느 모니터에 있는지 모르고, `Ui::screen_rect()` 는 모든 모니터를
     /// 합친 가상 화면이라 거기 가운데를 잡으면 모니터 경계에 걸친다.
-    /// `wake` 는 **메인 루프를 깨우는 길**이다. 업데이트 확인은 다른
-    /// 실마리에서 도는데, 끝났을 때 이 창을 다시 그리게 하려면 루프가
-    /// 한 번 돌아야 한다. 이것이 없으면 다음에 마우스를 움직일 때까지
-    /// 「확인 중…」에 멈춰 있는 것처럼 보인다.
+    /// `updater` 는 상주 프로세스가 쥐고 있는 것을 **복제해서** 받는다.
+    /// 여기서 새로 만들면 자동 업데이트가 받는 중인 것을 이 창이 모르고,
+    /// 「새 버전 확인」이 같은 자리에 두 번째 내려받기를 걸 수 있다.
     pub fn open(
         ui: &mut Ui,
         settings: &Settings,
         screen: Rect,
-        wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+        updater: Updater,
     ) -> Result<SettingsWindow, String> {
         let h = height().min(screen.height() - 80);
         let rect = Rect::from_xywh(
@@ -257,7 +257,7 @@ impl SettingsWindow {
             drag: None,
             format_open: false,
             note: String::new(),
-            updater: Updater::new(wake),
+            updater,
             install_kind: None,
             drawn_gen: 0,
             closed: false,
@@ -632,6 +632,7 @@ impl SettingsWindow {
             Id::OpenEditor => self.draft.open_editor = !self.draft.open_editor,
             Id::PinCapture => self.draft.pin_capture = !self.draft.pin_capture,
             Id::Autostart => self.draft.autostart = !self.draft.autostart,
+            Id::AutoUpdate => self.draft.auto_update = !self.draft.auto_update,
             Id::GrabDesktop => {
                 self.draft.grab_desktop_hotkeys = !self.draft.grab_desktop_hotkeys;
                 // 켰을 때 벌어지는 일이 OS 마다 다르다 — 우분투는 데스크톱
@@ -1150,6 +1151,17 @@ impl SettingsWindow {
             update::Install::Portable(_) => None,
             update::Install::Managed { why, .. } => Some(why.clone()),
         };
+
+        // 스스로 바꿀 수 없는 자리에서는 **끄고 잠근다.** 켜 두어도 아무
+        // 일도 일어나지 않는데 켜 보이면, 안 올라오는 까닭을 엉뚱한 데서
+        // 찾게 된다.
+        self.checkbox(pm, fonts, Id::AutoUpdate, w::rect(fx, y, fw, check_h()),
+            "새 버전으로 자동으로 바꿉니다",
+            self.draft.auto_update && blocked.is_none(), blocked.is_none());
+        y += check_h();
+        self.hint(pm, fonts, fx, y,
+            "받아서 갈아 끼우고 다시 뜹니다. 핀·창이 떠 있으면 손이 빌 때까지 기다립니다.");
+        y += theme::px(18.0) + row_gap();
 
         self.label(pm, fonts, "상태", y);
         let phase = self.updater.phase();

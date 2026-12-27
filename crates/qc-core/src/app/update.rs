@@ -450,6 +450,11 @@ pub enum Phase {
 ///
 /// 같은 실마리에서 하면 몇 초에서 몇십 초 동안 창이 통째로 멎는다 —
 /// 눌러도 반응이 없으니 사용자는 멈춘 줄 안다.
+///
+/// 속이 전부 `Arc` 라 복제본은 **같은 상태를 본다.** 그래서 상주 프로세스가
+/// 하나를 쥐고 설정 창에 복제본을 넘긴다 — 둘이 따로 가지면 자동 업데이트가
+/// 받는 동안 창에서 또 받기를 눌러 같은 자리에 둘이 쓰게 된다.
+#[derive(Clone)]
 pub struct Updater {
     phase: Arc<Mutex<Phase>>,
     busy: Arc<AtomicBool>,
@@ -548,12 +553,86 @@ impl Updater {
         });
     }
 
+    /// 자동 업데이트 한 바퀴. 확인하고, 새것이면 **묻지 않고 갈아 끼운다.**
+    ///
+    /// 손으로 누르는 길은 [`Phase::Found`] 에서 멈춰 사용자를 기다리지만
+    /// 이쪽은 거기서 바로 내려받기로 넘어간다. [`Phase::Done`] 까지가
+    /// 여기 몫이고, **그 판으로 바꿔 뜨는 것은 부르는 쪽**이 한다 — 언제가
+    /// 괜찮은지는 창을 쥔 쪽만 안다.
+    ///
+    /// 스스로 바꿀 수 없는 자리(`.deb`)에서는 **아무 일도 하지 않는다.**
+    /// 받아 봐야 놓을 데가 없고, 받는 동안 쓰는 사람 쪽 망을 공짜로 쓴다.
+    ///
+    /// 실패는 로그에만 남기고 화면은 [`Phase::Idle`] 로 되돌린다. 아무도
+    /// 부탁하지 않은 일이라, 망이 한 번 끊겼다고 설정 창에 빨간 글씨를
+    /// 띄워 둘 일은 아니다 — 손으로 누르는 길은 그대로 보여 준다.
+    pub fn auto(&self) {
+        if !matches!(install_kind(), Install::Portable(_)) {
+            return;
+        }
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (phase, busy, wake) = (self.phase.clone(), self.busy.clone(), self.wake.clone());
+        let gen = self.gen.clone();
+        Self::set(&phase, &gen, &wake, Phase::Checking);
+        std::thread::spawn(move || {
+            let p = match check() {
+                Ok(rel) if rel.is_newer() => {
+                    let version = rel.version;
+                    let total = rel.asset.as_ref().map(|a| a.size).unwrap_or(0);
+                    qc_info!("자동 업데이트: {version} 을 받습니다");
+                    Self::set(&phase, &gen, &wake, Phase::Downloading { got: 0, total });
+                    let (p2, g2, w2) = (phase.clone(), gen.clone(), wake.clone());
+                    let mut last = 0u64;
+                    let mut on = move |got: u64, reported: u64| {
+                        let total = if reported > 0 { reported } else { total };
+                        if got.saturating_sub(last) >= 256 * 1024 || (total > 0 && got == total) {
+                            last = got;
+                            Self::set(&p2, &g2, &w2, Phase::Downloading { got, total });
+                        }
+                        true
+                    };
+                    match install(&rel, &mut on) {
+                        Ok(()) => {
+                            qc_info!("자동 업데이트: {version} 로 갈아 끼웠습니다");
+                            Phase::Done(version)
+                        }
+                        Err(e) => {
+                            qc_warn!("자동 업데이트에 실패했습니다: {e}");
+                            Phase::Idle
+                        }
+                    }
+                }
+                Ok(rel) => Phase::Latest(rel.version),
+                Err(e) => {
+                    qc_warn!("자동 업데이트 확인에 실패했습니다: {e}");
+                    Phase::Idle
+                }
+            };
+            Self::set(&phase, &gen, &wake, p);
+            busy.store(false, Ordering::SeqCst);
+        });
+    }
+
     pub fn reset(&self) {
         if !self.busy() {
             Self::set(&self.phase, &self.gen, &self.wake, Phase::Idle);
         }
     }
 }
+
+/// 뜨고 나서 첫 자동 확인까지 기다리는 시간.
+///
+/// 로그인하자마자 묻지 않는다. 그때는 데스크톱이 한꺼번에 뜨느라 바쁘고,
+/// 망도 아직 안 붙었을 수 있다.
+pub const AUTO_FIRST_DELAY: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// 그다음부터 다시 물어보는 간격.
+///
+/// 이것은 **로그인하면 떠서 종일 떠 있는** 프로그램이라 하루에 한 번이면
+/// 늦고, 한 시간마다는 얻는 것 없이 깃허브를 두드린다.
+pub const AUTO_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
 
 /// 새 실행 파일로 다시 시작한다. 부르는 쪽은 곧바로 자기 루프를 끝내야 한다.
 pub fn restart() -> Result<(), String> {
@@ -567,6 +646,29 @@ pub fn restart() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 복제본은 **같은 상태**를 본다. 따로 가지면 자동 업데이트가 받는
+    /// 동안 설정 창이 그것을 모르고 같은 자리에 두 번째 내려받기를 건다.
+    #[test]
+    fn 복제한_업데이터는_같은_상태를_본다() {
+        let a = Updater::new(Arc::new(|| {}));
+        let b = a.clone();
+        assert_eq!(a.generation(), b.generation());
+        assert_eq!(a.busy(), b.busy());
+
+        let before = b.generation();
+        a.reset();
+        assert_eq!(b.generation(), before + 1, "한쪽에서 바꾼 것이 다른 쪽에 안 보인다");
+    }
+
+    /// 뜨자마자 묻지 않는다. 그때는 데스크톱이 한꺼번에 뜨느라 바쁘고 망도
+    /// 아직 안 붙었을 수 있다. 그리고 간격은 첫 기다림보다 길어야 한다.
+    #[test]
+    fn 자동_확인_주기가_제정신이다() {
+        assert!(AUTO_FIRST_DELAY >= std::time::Duration::from_secs(30));
+        assert!(AUTO_INTERVAL > AUTO_FIRST_DELAY);
+        assert!(AUTO_INTERVAL <= std::time::Duration::from_secs(24 * 60 * 60));
+    }
 
     #[test]
     fn 버전을_읽는다() {
