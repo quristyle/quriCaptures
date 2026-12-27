@@ -24,6 +24,15 @@ use qc_ui::{dialogs, Event, Key, MouseButton, Ui, WindowId, WindowKind, WindowOp
 use qc_core::qc_info;
 use tiny_skia::Rect as SkRect;
 
+/// 「최신 버전으로 업데이트」가 다 됐나 — 이제 바꿔 뜰 때인가.
+///
+/// 따로 떼어 둔 것은 **틀리면 창이 소리 없이 사라지기** 때문이다. 누르지도
+/// 않았는데 참이면 설정을 보던 사람의 창이 닫히고, 갈아 끼운 뒤에도 거짓이면
+/// 새 판이 영영 안 뜬다. 창을 띄워 놓고는 경우를 하나씩 짚어 볼 수 없다.
+fn restart_now(pressed: bool, phase: &Phase) -> bool {
+    pressed && matches!(phase, Phase::Done(_))
+}
+
 pub enum SettingsAction {
     /// 확인을 눌렀다. 이 설정으로 바꾼다.
     Apply(Box<Settings>),
@@ -110,6 +119,7 @@ enum Id {
     OpenConfigFile,
     /// 깃허브에 새 버전이 있는지 물어본다.
     AutoUpdate,
+    UpdateNow,
     CheckUpdate,
     /// 찾은 새 버전을 받아 갈아 끼운다.
     InstallUpdate,
@@ -202,6 +212,12 @@ pub struct SettingsWindow {
     /// 폴더에 시험 파일을 썼다 지우는 것이라, 다시 그릴 때마다 부르면
     /// 마우스를 움직이는 동안 초당 수십 번 디스크를 건드린다.
     install_kind: Option<update::Install>,
+    /// 「최신 버전으로 업데이트」를 눌렀다. 다 되면 묻지 않고 다시 뜬다.
+    ///
+    /// 누른 사람의 뜻이 **바꾸는 것**이지 받아 두는 것이 아니라서다. 자동
+    /// 업데이트가 손이 빌 때를 기다리는 것과 다르다 — 그쪽은 아무도 부탁하지
+    /// 않은 일이고, 이쪽은 지금 이 창을 보며 누른 일이다.
+    restart_when_done: bool,
     /// 마지막으로 그렸을 때의 [`Updater::generation`]. 다르면 다시 그린다.
     drawn_gen: u64,
     pub closed: bool,
@@ -259,6 +275,7 @@ impl SettingsWindow {
             note: String::new(),
             updater,
             install_kind: None,
+            restart_when_done: false,
             drawn_gen: 0,
             closed: false,
         })
@@ -270,12 +287,20 @@ impl SettingsWindow {
     /// 그대로다** — 이 창은 UI 이벤트가 와야 다시 그리기 때문이다. 깨우기만
     /// 해 놓고 이것을 빠뜨렸더니 「깃허브에 묻고 있습니다…」에서 멎은 것처럼
     /// 보였다. 여기서 바뀐 것이 있는지 보고 있을 때만 다시 그린다.
-    pub fn tick(&mut self, ui: &mut Ui, fonts: &SharedFonts) {
+    pub fn tick(&mut self, ui: &mut Ui, fonts: &SharedFonts) -> SettingsAction {
         let g = self.updater.generation();
         if g != self.drawn_gen {
             self.drawn_gen = g;
             self.redraw(ui, fonts);
         }
+        // 「최신 버전으로 업데이트」가 끝났으면 그대로 바꿔 뜬다. 눌린 적이
+        // 없으면 아무 일도 없다 — 자동 업데이트가 갈아 끼워 둔 것까지
+        // 창이 열려 있다는 이유로 끌고 가지 않는다.
+        if restart_now(self.restart_when_done, &self.updater.phase()) {
+            self.restart_when_done = false;
+            return SettingsAction::Restart;
+        }
+        SettingsAction::None
     }
 
     /// 창을 치운다. `Drop` 으로 하지 못하는 것은 `ui` 가 필요해서다 —
@@ -552,6 +577,13 @@ impl SettingsWindow {
 
             // 업데이트. 단추는 **맡기기만** 한다 — 기다리는 일은 전부
             // `Updater` 가 다른 실마리에서 하고, 여기서는 곧바로 돌아온다.
+            // 한 번에 끝낸다 — 확인하고, 받고, 갈아 끼우고, 다시 뜬다.
+            // 다시 뜨는 것만 여기서 못 한다(자물쇠를 쥔 쪽이 `main` 이다).
+            // 그래서 끝났다는 신호를 기다렸다가 `tick` 이 올린다.
+            Id::UpdateNow => {
+                self.updater.update_now();
+                self.restart_when_done = true;
+            }
             Id::CheckUpdate => self.updater.check(),
             Id::InstallUpdate => {
                 if let Phase::Found(rel) = self.updater.phase() {
@@ -1195,6 +1227,33 @@ impl SettingsWindow {
         }
         y += row() + theme::px(6.0);
 
+        // 한 번에 끝내는 길. **확인 → 받기 → 다시 뜨기**가 단추 하나다.
+        //
+        // 아래의 단계별 단추들을 남겨 둔 것은 그 길을 걷고 싶은 사람(먼저
+        // 확인만 해 보고 크기를 보고 정하는 사람)이 있어서지, 그것이 보통의
+        // 길이어서가 아니다. 보통은 이 단추 하나다.
+        //
+        // 스스로 바꿀 수 없는 자리에서는 그리지 않는다 — `.deb` 는 받아 봐야
+        // 놓을 데가 없고, 그 까닭은 바로 아래 줄에 적힌다.
+        if blocked.is_none() {
+            let label = match &phase {
+                Phase::Checking => "확인하는 중…".to_string(),
+                Phase::Downloading { got, total } if *total > 0 => {
+                    format!("받는 중  {:.0}%", (*got as f32 / *total as f32 * 100.0).min(100.0))
+                }
+                Phase::Downloading { .. } => "받는 중…".to_string(),
+                Phase::Done(v) => format!("{v} 로 다시 뜹니다…"),
+                _ => "최신 버전으로 업데이트".to_string(),
+            };
+            // 늘 그린다. 일하는 중에는 그 자리가 진행률을 보여 주는 자리가
+            // 되고, 그때 눌러도 `update_now` 가 스스로 접는다(`busy`).
+            self.button(pm, fonts, Id::UpdateNow, w::rect(fx, y, fw, row()), &label, true);
+            y += row() + theme::px(4.0);
+            self.hint(pm, fonts, fx, y - sc,
+                "누르면 확인하고, 받고, 갈아 끼우고, 새 판으로 다시 뜹니다.");
+            y += theme::px(18.0) + theme::px(4.0);
+        }
+
         // 진행률 막대.
         if let Phase::Downloading { got, total } = &phase {
             let r = w::rect(fx, y, fw, theme::px(6.0));
@@ -1430,4 +1489,52 @@ fn mods_bits(m: qc_ui::Modifiers) -> u32 {
 /// 바이트를 MB 로. 진행률에 숫자가 길게 늘어지지 않게.
 fn mb(bytes: u64) -> f32 {
     bytes as f32 / (1024.0 * 1024.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qc_core::app::update::{Release, Version};
+
+    fn done() -> Phase {
+        Phase::Done(Version(1, 9, 0))
+    }
+
+    fn found() -> Phase {
+        Phase::Found(Box::new(Release {
+            tag: "v1.9.0".into(),
+            version: Version(1, 9, 0),
+            page: String::new(),
+            published: String::new(),
+            asset: None,
+            sums: None,
+        }))
+    }
+
+    #[test]
+    fn 누른_뒤_다_됐을_때만_바꿔_뜬다() {
+        assert!(restart_now(true, &done()));
+    }
+
+    #[test]
+    fn 안_눌렀으면_갈아_끼워져_있어도_안_뜬다() {
+        // 자동 업데이트가 받아 둔 것을 **설정 창이 끌고 가지 않는다.** 보고
+        // 있는 사람의 창이 제 발로 닫히는 것이 이 자리에서 가장 나쁜 일이다.
+        assert!(!restart_now(false, &done()));
+    }
+
+    #[test]
+    fn 누르고_아직_안_끝났으면_기다린다() {
+        let half = Phase::Downloading { got: 1, total: 2 };
+        for p in [
+            Phase::Idle,
+            Phase::Checking,
+            Phase::Latest(Version(1, 0, 0)),
+            found(),
+            half,
+            Phase::Failed("망이 끊겼습니다".into()),
+        ] {
+            assert!(!restart_now(true, &p), "{p:?} 에서 떠 버렸다");
+        }
+    }
 }

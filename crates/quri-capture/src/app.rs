@@ -845,8 +845,18 @@ impl App {
 
             // 업데이트 확인·내려받기가 다른 실마리에서 값을 바꿨으면
             // 설정 창을 다시 그린다. 깨우는 것만으로는 화면이 바뀌지 않는다.
+            // 「최신 버전으로 업데이트」가 끝났으면 여기서 그것을 받는다.
+            let mut apply_update = false;
             if let Some(sw) = &mut self.settings_window {
-                sw.tick(&mut self.ui, &self.fonts);
+                apply_update =
+                    matches!(sw.tick(&mut self.ui, &self.fonts), SettingsAction::Restart);
+            }
+            if apply_update {
+                qc_info!("업데이트를 적용하려고 다시 시작합니다");
+                self.close_settings_window();
+                self.restart_after_update = true;
+                self.running = false;
+                break;
             }
 
             // 4. 기다린다

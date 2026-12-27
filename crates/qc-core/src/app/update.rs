@@ -615,6 +615,59 @@ impl Updater {
         });
     }
 
+    /// 「최신 버전으로 업데이트」 한 번에 끝낸다.
+    ///
+    /// [`Updater::auto`] 와 하는 일은 같고 **실패를 숨기지 않는다**는 것만
+    /// 다르다. 저쪽은 아무도 부탁하지 않은 일이라 조용히 접지만, 이쪽은
+    /// 사람이 단추를 누른 것이라 안 되면 왜 안 되는지 화면에 떠야 한다.
+    ///
+    /// 끝나면 [`Phase::Done`] 이다. 다시 뜨는 것은 부르는 쪽이 한다.
+    pub fn update_now(&self) {
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (phase, busy, wake) = (self.phase.clone(), self.busy.clone(), self.wake.clone());
+        let gen = self.gen.clone();
+        Self::set(&phase, &gen, &wake, Phase::Checking);
+        std::thread::spawn(move || {
+            let p = match check() {
+                Ok(rel) if rel.is_newer() => {
+                    // 받을 묶음이 없으면 받는 시늉도 하지 않는다. 이 OS 용
+                    // 자산이 빠진 릴리스가 실제로 있었다.
+                    if rel.asset.is_none() {
+                        Phase::Failed(format!(
+                            "{} 릴리스에 이 OS 용 묶음이 없습니다. 받는 곳에서 직접 받아 주세요.",
+                            rel.version
+                        ))
+                    } else {
+                        let version = rel.version;
+                        let total = rel.asset.as_ref().map(|a| a.size).unwrap_or(0);
+                        Self::set(&phase, &gen, &wake, Phase::Downloading { got: 0, total });
+                        let (p2, g2, w2) = (phase.clone(), gen.clone(), wake.clone());
+                        let mut last = 0u64;
+                        let mut on = move |got: u64, reported: u64| {
+                            let total = if reported > 0 { reported } else { total };
+                            if got.saturating_sub(last) >= 256 * 1024 || (total > 0 && got == total)
+                            {
+                                last = got;
+                                Self::set(&p2, &g2, &w2, Phase::Downloading { got, total });
+                            }
+                            true
+                        };
+                        match install(&rel, &mut on) {
+                            Ok(()) => Phase::Done(version),
+                            Err(e) => Phase::Failed(e),
+                        }
+                    }
+                }
+                Ok(rel) => Phase::Latest(rel.version),
+                Err(e) => Phase::Failed(e),
+            };
+            Self::set(&phase, &gen, &wake, p);
+            busy.store(false, Ordering::SeqCst);
+        });
+    }
+
     pub fn reset(&self) {
         if !self.busy() {
             Self::set(&self.phase, &self.gen, &self.wake, Phase::Idle);
