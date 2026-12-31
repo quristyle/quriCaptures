@@ -43,6 +43,9 @@ mod backend;
 #[path = "backend_win.rs"]
 mod backend;
 
+#[cfg(windows)]
+mod icon_win;
+
 pub mod dialogs;
 pub mod hotkey;
 pub mod modal;

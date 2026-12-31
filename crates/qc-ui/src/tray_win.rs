@@ -34,23 +34,20 @@ use qc_core::{qc_info, qc_warn};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
-};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
-    RegisterClassExW, RegisterWindowMessageW, HICON, ICONINFO, WM_CONTEXTMENU, WM_ENDSESSION,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
+    RegisterClassExW, RegisterWindowMessageW, HICON, WM_CONTEXTMENU, WM_ENDSESSION,
     WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MBUTTONUP, WM_QUERYENDSESSION, WM_RBUTTONUP, WNDCLASSEXW,
     WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use super::{TrayEvent, TrayModel, DOUBLE_CLICK, ICON_SIZE};
+use crate::icon_win::make_icon;
 use crate::{Event, Ui};
 
 const CLASS: PCWSTR = w!("quriCaptureTray");
@@ -410,78 +407,4 @@ unsafe extern "system" fn tray_proc(
     }
 
     DefWindowProcW(hwnd, msg, wparam, lparam)
-}
-
-// ---------------------------------------------------------------------------
-// 아이콘
-// ---------------------------------------------------------------------------
-
-/// 우리 아이콘을 `HICON` 으로. 원본은 두 OS 가 함께 쓰는 `.ico` 하나다
-/// (`qc_core::app::icon`).
-///
-/// `LoadIcon` 으로 리소스에서 꺼내지 않고 픽셀에서 만드는 이유는, 리눅스
-/// 쪽이 이미 그렇게 하고 있어서 **두 판이 같은 코드로 같은 크기를 고르게**
-/// 하려는 것이다. 리소스에서 꺼내면 크기 고르기를 OS 가 하고, 그 규칙이
-/// `icon::render` 의 것과 다르다.
-fn make_icon(size: u32) -> Option<HICON> {
-    let img = qc_core::app::icon::render(size);
-    let (w, h) = (img.width as i32, img.height as i32);
-
-    let info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            // 음수 = 위에서 아래로. 우리 픽셀 배열과 같은 방향이다.
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-
-    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-    let color: HBITMAP =
-        unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()? };
-    if bits.is_null() {
-        unsafe {
-            let _ = DeleteObject(HGDIOBJ(color.0));
-        }
-        return None;
-    }
-
-    // 우리 내부 표현은 RGBA, Windows DIB 는 BGRA 다.
-    unsafe {
-        let dst = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-        let mut i = 0usize;
-        for y in 0..img.height {
-            for px in img.row(y).chunks_exact(4) {
-                dst[i] = px[2];
-                dst[i + 1] = px[1];
-                dst[i + 2] = px[0];
-                dst[i + 3] = px[3];
-                i += 4;
-            }
-        }
-    }
-
-    // 32 비트 색 비트맵을 쓰면 알파가 모양을 정하므로 마스크는 비워 둔다.
-    let mask: HBITMAP = unsafe { CreateBitmap(w, h, 1, 1, None) };
-
-    let ii = ICONINFO {
-        fIcon: true.into(),
-        xHotspot: 0,
-        yHotspot: 0,
-        hbmMask: mask,
-        hbmColor: color,
-    };
-    let icon = unsafe { CreateIconIndirect(&ii) };
-
-    unsafe {
-        let _ = DeleteObject(HGDIOBJ(color.0));
-        let _ = DeleteObject(HGDIOBJ(mask.0));
-    }
-
-    icon.ok()
 }

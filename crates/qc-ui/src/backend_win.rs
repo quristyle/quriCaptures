@@ -65,6 +65,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_DESTROY,
     WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE, WM_SYSKEYDOWN,
+    SendMessageW, ICON_BIG, ICON_SMALL, WM_SETICON,
     WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU,
 };
@@ -348,6 +349,21 @@ impl Backend {
             )
             .map_err(|e| format!("창을 만들지 못했습니다: {e}"))?
         };
+
+        // 창마다 아이콘도 직접 건다. 클래스 아이콘만 두면 `WM_GETICON` 이
+        // 비어 돌아와, 그것을 먼저 묻는 쪽(작업 표시줄 미리보기 등)이
+        // 빈 아이콘을 그리는 경우가 있다.
+        if matches!(opts.kind, WindowKind::Normal | WindowKind::Dialog | WindowKind::Frameless) {
+            let (big, small) = crate::icon_win::window_icons();
+            unsafe {
+                if !big.is_invalid() {
+                    SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(big.0 as isize));
+                }
+                if !small.is_invalid() {
+                    SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(small.0 as isize));
+                }
+            }
+        }
 
         // 테두리를 뺀 안쪽이 실제 그릴 크기다. 요청한 값과 다를 수 있다.
         let (cw, ch) = client_size(hwnd);
@@ -825,6 +841,7 @@ fn register_classes() -> Result<(), String> {
             }
         };
         let cursor = LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default();
+        let (big_icon, small_icon) = crate::icon_win::window_icons();
         for class in [CLASS_NORMAL, CLASS_POPUP] {
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -834,6 +851,11 @@ fn register_classes() -> Result<(), String> {
                 lpfnWndProc: Some(wnd_proc),
                 hInstance: hinst.into(),
                 hCursor: cursor,
+                // 창 아이콘. 비워 두면 작업 표시줄 단추는 실행 파일
+                // 아이콘으로 나와도, 단추 위에 마우스를 올렸을 때 뜨는
+                // 미리보기 창의 제목줄 아이콘이 빈 아이콘이 된다.
+                hIcon: big_icon,
+                hIconSm: small_icon,
                 // 배경을 OS가 칠하지 않게 둔다. 우리가 덮어쓰므로
                 // 칠하게 두면 창을 키울 때 흰 띠가 번쩍인다.
                 hbrBackground: HBRUSH(GetStockObject(NULL_BRUSH).0),
