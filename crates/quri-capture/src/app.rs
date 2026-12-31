@@ -599,7 +599,7 @@ impl App {
 
         let mut to_editor = false;
         if self.settings.open_editor {
-            match editor_client::open_image(&image, &label, self.settings.stroke_smoothing) {
+            match editor_client::open_image(&image, &label, self.settings.stroke_smoothing, self.settings.editor_on_top) {
                 Ok(()) => to_editor = true,
                 Err(e) => {
                     qc_warn!("편집 창에 넘기지 못해 평소 경로로 갑니다: {e}");
@@ -1176,7 +1176,7 @@ impl App {
                 };
                 match action {
                     HistoryAction::Open(_) => {
-                        match editor_client::open_image(&image, &label, self.settings.stroke_smoothing) {
+                        match editor_client::open_image(&image, &label, self.settings.stroke_smoothing, self.settings.editor_on_top) {
                             Ok(()) => {}
                             Err(e) => self.notifier.warn("편집 창을 열지 못했습니다", &e),
                         }
@@ -1241,6 +1241,7 @@ impl App {
             || new_settings.grab_desktop_hotkeys != self.settings.grab_desktop_hotkeys;
 
         let auto_update_changed = new_settings.auto_update != self.settings.auto_update;
+        let on_top_changed = new_settings.editor_on_top != self.settings.editor_on_top;
 
         self.settings = new_settings;
         self.notifier.set_muted(self.settings.mute_notifications);
@@ -1255,6 +1256,10 @@ impl App {
         }
         if hotkeys_changed {
             self.apply_hotkeys();
+        }
+        // 떠 있는 편집 창은 다음 캡처까지 기다리지 않고 바로 바꾼다.
+        if on_top_changed {
+            editor_client::set_on_top(self.settings.editor_on_top);
         }
         self.refresh_tray();
         qc_info!("설정을 적용했습니다");
@@ -1463,7 +1468,7 @@ impl App {
             self.notifier.warn("원본을 찾지 못했습니다", "파일이 지워졌거나 옮겨졌습니다");
             return;
         };
-        if let Err(e) = editor_client::open_image(&image, &label, self.settings.stroke_smoothing) {
+        if let Err(e) = editor_client::open_image(&image, &label, self.settings.stroke_smoothing, self.settings.editor_on_top) {
             self.notifier.warn("편집 창을 열지 못했습니다", &e);
         }
     }

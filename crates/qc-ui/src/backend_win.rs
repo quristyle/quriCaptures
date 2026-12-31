@@ -56,7 +56,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, GetWindowRect, SetCursor, SetCursorPos, SetLayeredWindowAttributes, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
     GetCursorPos, GetSystemMetrics, LoadCursorW, MsgWaitForMultipleObjects, PeekMessageW,
     RegisterClassExW, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, CS_HREDRAW,
-    CS_VREDRAW, CW_USEDEFAULT, HWND_TOP, IDC_ARROW, IDC_CROSS, IDC_SIZENESW, IDC_SIZENS,
+    CS_VREDRAW, CW_USEDEFAULT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_SIZENESW, IDC_SIZENS,
     IDC_SIZENWSE, IDC_SIZEWE, LWA_ALPHA, MSG, PM_REMOVE,
     HTCLIENT, QS_ALLINPUT,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
@@ -431,7 +431,31 @@ impl Backend {
                     0,
                     SWP_NOMOVE | SWP_NOSIZE,
                 );
+                // `HWND_TOP` 은 **우리 프로세스가 이미 앞에 있을 때만** 다른
+                // 프로그램 위로 올린다. 편집 창은 따로 된 프로세스라, 캡처가
+                // 끝난 순간에는 앞에 있지 않다 — 그래서 다른 프로그램 뒤에
+                // 떴다. 활성 창을 바꿔 달라고 정식으로 부탁한다. 캡처 쪽이
+                // `allow_foreground_handoff` 로 허락해 두었으면 통한다.
+                let _ = SetForegroundWindow(e.hwnd);
                 let _ = SetFocus(e.hwnd);
+            }
+        }
+    }
+
+    /// 창을 늘 위에 두거나(`HWND_TOPMOST`) 보통 층으로 돌린다.
+    /// 활성 창은 건드리지 않는다.
+    pub fn set_topmost(&mut self, window: WindowId, on: bool) {
+        if let Some(e) = self.windows.get(&window.0) {
+            unsafe {
+                let _ = SetWindowPos(
+                    e.hwnd,
+                    if on { HWND_TOPMOST } else { HWND_NOTOPMOST },
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
             }
         }
     }

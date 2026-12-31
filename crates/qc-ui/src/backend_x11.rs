@@ -187,6 +187,15 @@ impl Backend {
         winmod::focus(&self.x11, w);
     }
 
+    /// 창을 늘 위에 두거나 내린다 — `_NET_WM_STATE_ABOVE` 를 창 관리자에게
+    /// 부탁한다. override-redirect 창은 창 관리자가 모르므로 손대지 않는다.
+    pub fn set_topmost(&mut self, window: WindowId, on: bool) {
+        let managed = self.windows.get(&window.0).is_some_and(|e| e.managed);
+        if managed {
+            winmod::set_above(&self.x11, window.0 as u32, on);
+        }
+    }
+
     pub fn set_title(&mut self, window: WindowId, title: &str) {
         winmod::set_title(&self.x11, window.0 as u32, title);
     }

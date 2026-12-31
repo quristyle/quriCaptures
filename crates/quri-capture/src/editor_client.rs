@@ -29,7 +29,10 @@ use qc_core::{qc_info, qc_warn};
 /// 떠 있지 않으면 띄우고 소켓이 설 때까지 잠깐 기다린다. 실패하면 `Err`를
 /// 돌려주고, 호출한 쪽은 **평소 경로(클립보드·파일)로 되돌아간다** —
 /// 편집 창을 못 띄웠다고 캡처가 통째로 사라지면 안 된다.
-pub fn open_image(image: &CpuImage, label: &str, stroke_smoothing: i32) -> Result<(), String> {
+///
+/// `on_top` 은 설정의 「편집 창을 항상 위에」다. 떠 있던 편집 창은 그 값을
+/// 모르므로 그림보다 먼저 알려 준다.
+pub fn open_image(image: &CpuImage, label: &str, stroke_smoothing: i32, on_top: bool) -> Result<(), String> {
     let socket = Endpoint::Editor;
 
     if !watchdog::is_editor_running() {
@@ -53,6 +56,12 @@ pub fn open_image(image: &CpuImage, label: &str, stroke_smoothing: i32) -> Resul
         }
     }
 
+    set_on_top(on_top);
+
+    // 편집 창이 받자마자 제 창을 앞으로 올린다. 그러려면 방금 입력을 받은
+    // 우리가 허락해 둬야 한다 (`qc_ui::allow_foreground_handoff` 참고).
+    qc_ui::allow_foreground_handoff();
+
     // 넘기는 데 걸리는 시간은 그림 크기에 비례한다. 8K 두 장을 합친
     // 253MB까지 생각하면 넉넉히 둬야 한다.
     client::send(socket, MsgType::OpenImage, label, Some(image), stroke_smoothing, Duration::from_secs(20))
@@ -67,6 +76,7 @@ pub fn is_running() -> bool {
 /// 띄울 그림이 없는 자리에서 부르는 길이라 여기서 띄우면 탭 없는 창이
 /// 떴다가 스스로 접힌다.
 pub fn raise() -> Result<(), String> {
+    qc_ui::allow_foreground_handoff();
     client::send(Endpoint::Editor, MsgType::Raise, "", None, 0, Duration::from_millis(500))
 }
 
@@ -92,6 +102,25 @@ pub fn set_visible(show: bool) {
         Duration::from_millis(300),
     ) {
         qc_warn!("편집 창을 {}하지 못했습니다: {e}", if show { "되돌리기" } else { "치우기" });
+    }
+}
+
+/// 떠 있는 편집 창에 「항상 위에」를 켜고 끄라고 알린다.
+///
+/// 떠 있지 않으면 지나간다 — 새로 뜨는 편집 창은 설정 파일에서 읽는다.
+pub fn set_on_top(on: bool) {
+    if !watchdog::is_editor_running() {
+        return;
+    }
+    if let Err(e) = client::send(
+        Endpoint::Editor,
+        MsgType::SetOnTop,
+        "",
+        None,
+        if on { 1 } else { 0 },
+        Duration::from_millis(300),
+    ) {
+        qc_warn!("편집 창의 「항상 위에」를 바꾸지 못했습니다: {e}");
     }
 }
 

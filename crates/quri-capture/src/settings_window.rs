@@ -106,6 +106,7 @@ enum Id {
     NotifyCapture,
     MuteAll,
     OpenEditor,
+    EditorOnTop,
     PinCapture,
     Autostart,
     GrabDesktop,
@@ -662,6 +663,7 @@ impl SettingsWindow {
                 };
             }
             Id::OpenEditor => self.draft.open_editor = !self.draft.open_editor,
+            Id::EditorOnTop => self.draft.editor_on_top = !self.draft.editor_on_top,
             Id::PinCapture => self.draft.pin_capture = !self.draft.pin_capture,
             Id::Autostart => self.draft.autostart = !self.draft.autostart,
             Id::AutoUpdate => self.draft.auto_update = !self.draft.auto_update,
@@ -891,6 +893,7 @@ impl SettingsWindow {
                 check(self, &mut pm, Id::ShowBorder, "캡처한 영역에 테두리 표시", self.draft.show_capture_border, 1, y, true);
                 y += check_h() + check_gap();
                 check(self, &mut pm, Id::ShowMagnifier, "선택 중 돋보기", self.draft.show_magnifier, 0, y, true);
+                check(self, &mut pm, Id::EditorOnTop, "편집 창을 항상 위에", self.draft.editor_on_top, 1, y, true);
                 y += check_h() + theme::px(2.0);
                 self.hint(&mut pm, fonts, fx + theme::px(26.0), y,
                     "영역을 고르는 동안 커서 아래를 확대해 보여 줍니다 (고르는 중에 M 으로도 켜고 끕니다).");

@@ -109,6 +109,16 @@ pub struct Settings {
     /// 그대로 돌아가므로 **손대기 전 원본은 늘 남는다** — 켜 두는 쪽이
     /// 잃는 것이 없다.
     pub open_editor: bool,
+    /// 편집 창을 다른 창보다 **늘 위에** 둔다.
+    ///
+    /// Windows 는 뒤에 있던 프로세스가 제 창을 앞으로 끌어내는 것을 막는다
+    /// (포커스 훔치기 방지). 캡처가 끝난 뒤 편집 창이 다른 프로그램 뒤에
+    /// 떠서 안 보인다는 보고가 그래서 나왔다. 켜 두면 편집 창이 항상
+    /// 맨 위 층에 있어 어떤 창에도 가려지지 않는다.
+    ///
+    /// 기본은 끔이다 — 편집 창을 띄워 둔 채 다른 일을 할 때 그 창이 계속
+    /// 덮고 있으면 그것대로 곤란하다.
+    pub editor_on_top: bool,
     /// 캡처 결과를 화면에 고정한다.
     pub pin_capture: bool,
 
@@ -230,6 +240,7 @@ impl Default for Settings {
             mute_notifications: true,
 
             open_editor: true,
+            editor_on_top: false,
             pin_capture: false,
             palette: default_palette(),
             recent_colors: Vec::new(),

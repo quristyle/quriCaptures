@@ -48,6 +48,11 @@ pub enum MsgType {
     /// 편집 창이 다른 프로세스라서 캡처 쪽이 직접 숨길 수 없다. 영역을
     /// 고르는 화면 위에 편집 창이 떠 있으면 **찍으려는 것을 가린다.**
     SetVisible = 4,
+    /// 캡처 → 편집 : 편집 창을 늘 위에 둘지 (value 0=끔, 1=켬)
+    ///
+    /// 설정은 캡처 프로세스가 쥐고 있다. 편집 창은 뜰 때 한 번 읽을 뿐이라
+    /// 떠 있는 동안 바뀐 것은 이것으로 알려 준다.
+    SetOnTop = 5,
     /// 편집 → 캡처 : 편집 창에서 바꾼 설정값
     PrefsUpdate = 10,
     /// 아무나 → 캡처 : 단축키 대신 캡처를 시킨다 (CLI에서 들어온다)
@@ -67,6 +72,7 @@ impl MsgType {
             2 => MsgType::Ping,
             3 => MsgType::Raise,
             4 => MsgType::SetVisible,
+            5 => MsgType::SetOnTop,
             10 => MsgType::PrefsUpdate,
             20 => MsgType::TriggerCapture,
             21 => MsgType::ShowSettings,

@@ -324,6 +324,17 @@ impl Host {
                     }
                     self.hidden_for_capture = !show;
                 }
+                Some(MsgType::SetOnTop) => {
+                    let on = msg.value() != 0;
+                    // 설정 사본도 맞춰 둔다. 캡처가 없을 때 편집 창이 설정을
+                    // 통째로 쓰는 길이 있어, 묵은 값이 남으면 그것이 덮는다.
+                    self.settings.editor_on_top = on;
+                    if let Some(w) = &self.window {
+                        let id = w.window();
+                        self.ui.set_topmost(id, on);
+                        self.ui.flush();
+                    }
+                }
                 Some(MsgType::Raise) => {
                     if let Some(w) = &self.window {
                         let id = w.window();
@@ -359,6 +370,12 @@ impl Host {
                         // 아무 일도 안 일어난 것처럼 보인다.
                         let id = w.window();
                         ui.show(id);
+                        // 「항상 위에」는 **보인 뒤에** 건다. X11 창 관리자는
+                        // 아직 안 보이는 창에 온 `_NET_WM_STATE` 부탁을 버린다.
+                        // 같은 값을 다시 걸어도 탈이 없어 매번 건다.
+                        if self.settings.editor_on_top {
+                            ui.set_topmost(id, true);
+                        }
                         ui.raise(id);
                     }
                 }

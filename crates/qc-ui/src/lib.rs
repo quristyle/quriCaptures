@@ -59,6 +59,22 @@ pub use ime::Ime;
 pub use notify::{Level, Notifier};
 pub use tray::{Tray, TrayEvent, TrayItem, TrayModel, DOUBLE_CLICK};
 
+/// 다른 프로세스가 **앞으로 나오도록 허락한다.**
+///
+/// Windows 는 방금 입력을 받은 프로세스만 활성 창을 바꿀 수 있게 막는다.
+/// 캡처 영역을 누른 것은 캡처 프로세스이므로, 편집 창 프로세스가 제 창을
+/// 올리려 하면 작업 표시줄만 깜빡이고 다른 프로그램 뒤에 남는다. 그래서
+/// 편집 창에 그림을 넘기기 **직전에** 캡처 쪽이 이것을 부른다.
+///
+/// X11 에서는 `_NET_ACTIVE_WINDOW` (출처 1) 로 이미 통하므로 할 일이 없다.
+pub fn allow_foreground_handoff() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+}
+
 use qc_core::image::{CpuImage, Rect};
 
 /// 창의 성격. 창 관리자에게 알리는 방식이 플랫폼마다 달라 **뜻만** 받는다.
@@ -196,6 +212,10 @@ impl Ui {
     }
     pub fn raise(&mut self, window: WindowId) {
         self.inner.raise(window);
+    }
+    /// 창을 다른 창보다 늘 위에 둔다(`true`) / 보통 층으로 돌린다(`false`).
+    pub fn set_topmost(&mut self, window: WindowId, on: bool) {
+        self.inner.set_topmost(window, on);
     }
     pub fn set_title(&mut self, window: WindowId, title: &str) {
         self.inner.set_title(window, title);
