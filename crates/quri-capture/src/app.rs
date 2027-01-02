@@ -1411,9 +1411,33 @@ impl App {
             }
             TrayCommand::Quit => {
                 qc_info!("트레이 메뉴에서 종료를 눌렀습니다");
-                self.running = false;
+                // 메뉴 바로 아래에 있어 잘못 누르기 쉽고, 끄면 단축키도
+                // 워치독도 같이 사라진다. 한 번 묻는다. `--quit` 이나
+                // 로그아웃처럼 트레이 메뉴를 거치지 않는 종료는 묻지 않는다.
+                if self.confirm_quit() {
+                    self.running = false;
+                } else {
+                    qc_info!("종료를 취소했습니다");
+                }
             }
         }
+    }
+
+    /// 트레이 메뉴의 「종료」를 정말 할지 묻는다. 「종료」면 `true`.
+    ///
+    /// 우리가 그리는 대화상자다(`qc_ui::modal`) — 편집 창의 확인 창과
+    /// 같은 모양. Esc 나 창 닫기는 「취소」로 친다.
+    fn confirm_quit(&mut self) -> bool {
+        let fonts = self.fonts.clone();
+        qc_ui::modal::confirm(
+            &mut self.ui,
+            &fonts,
+            None,
+            "quriCapture 종료",
+            "quriCapture 를 종료할까요? 종료하면 캡처 단축키가 동작하지 않습니다.",
+            "종료",
+            "취소",
+        )
     }
 
     fn persist_toggle(&mut self) {
