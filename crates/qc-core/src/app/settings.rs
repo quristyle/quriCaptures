@@ -213,11 +213,20 @@ pub struct Settings {
     /// 자리**이기 때문이다 — 상주하면서 전역 키를 쥐는 프로그램이 이미
     /// 하나 떠 있는데 한/영 때문에 또 하나를 띄울 까닭이 없다.
     ///
-    /// **기본값은 Shift+Space 로 켜져 있다**(`hotkey::DEFAULT_HANGUL`).
-    /// 켜져 있는 동안 그 조합은 전역에서 삼켜진다 — 띄어쓰기로 가지 않는다.
-    /// 끄려면 설정 창의 그 칸에서 Backspace 를 누른다.
+    /// 조합의 기본값은 Shift+Space 다(`hotkey::DEFAULT_HANGUL`). 다만 실제로
+    /// 쓰일지는 아래 `hotkey_hangul_enabled` 가 정한다 — 조합만 적혀 있고
+    /// 꺼져 있으면 등록하지 않는다. 읽는 쪽은 이 필드를 바로 보지 말고
+    /// `hangul_hotkey()` 를 쓴다.
     #[serde(with = "hotkey_serde")]
     pub hotkey_hangul: Hotkey,
+
+    /// 한/영 전환 단축키를 쓸지. **기본값은 끔.**
+    ///
+    /// 켜 두면 그 조합(Shift+Space)이 전역에서 삼켜져 띄어쓰기로 가지
+    /// 않는다. 한/영 키가 있는 사람에게는 난데없이 Shift+Space 가 먹통이
+    /// 되는 일이라, 원하는 사람만 설정 창의 「사용」 칸으로 켠다. 이 항목이
+    /// 없던 판의 설정 파일도 꺼진 채로 읽힌다.
+    pub hotkey_hangul_enabled: bool,
 }
 
 impl Default for Settings {
@@ -259,6 +268,7 @@ impl Default for Settings {
             hotkey_window: hotkey::DEFAULT_WINDOW,
             hotkey_repeat: hotkey::DEFAULT_REPEAT,
             hotkey_hangul: hotkey::DEFAULT_HANGUL,
+            hotkey_hangul_enabled: false,
         }
     }
 }
@@ -367,7 +377,18 @@ impl Settings {
         // 두는 사람이 있다.
     }
 
-    /// 네 단축키를 추천값(Super+Shift 계열)으로 되돌린다. 영역 캡처가 GNOME
+    /// 실제로 등록할 한/영 전환 조합. 「사용」이 꺼져 있으면 비어 있다.
+    pub fn hangul_hotkey(&self) -> Hotkey {
+        if self.hotkey_hangul_enabled {
+            self.hotkey_hangul
+        } else {
+            Hotkey::none()
+        }
+    }
+
+    /// 네 단축키를 추천값(Super+Shift 계열)으로 되돌린다. 한/영 전환은 조합만
+    /// 되돌리고 「사용」 여부는 건드리지 않는다 — 켜고 끄는 것은 사용자가
+    /// 따로 고른 것이다. 영역 캡처가 GNOME
     /// 소유 조합이므로 가로채기도 같이 켠다 — 켜지 않으면 그 하나가 먹지 않는다.
     pub fn apply_recommended_hotkeys(&mut self) {
         self.hotkey_region = hotkey::DEFAULT_REGION;
@@ -390,7 +411,7 @@ impl Settings {
             ("모니터 전체", self.hotkey_monitor),
             ("활성 창", self.hotkey_window),
             ("직전 영역 다시", self.hotkey_repeat),
-            ("한/영 전환", self.hotkey_hangul),
+            ("한/영 전환", self.hangul_hotkey()),
         ]
     }
 
@@ -637,14 +658,25 @@ mod tests {
     }
 
     #[test]
-    fn hangul_is_on_by_default_and_roundtrips() {
+    fn hangul_is_off_by_default_and_roundtrips() {
         let s = Settings::default();
         assert_eq!(s.hotkey_hangul, hotkey::DEFAULT_HANGUL);
+        assert!(!s.hotkey_hangul_enabled);
+        assert!(!s.hangul_hotkey().enabled());
 
-        // 이 항목이 없던 판의 설정 파일을 읽어도 기본값이 들어온다 —
-        // 올려 쓰는 사람도 따로 켜지 않고 바로 쓸 수 있어야 한다.
-        let older: Settings = serde_json::from_str("{\"jpeg_quality\": 90}").unwrap();
+        // 「사용」 항목이 없던 판의 설정 파일(조합이 적혀 있던 것)도 꺼진
+        // 채로 읽힌다. 조합은 남아 있어 켜기만 하면 된다.
+        let older: Settings =
+            serde_json::from_str(r#"{"jpeg_quality": 90, "hotkey_hangul": "Shift+Space"}"#).unwrap();
         assert_eq!(older.hotkey_hangul, hotkey::DEFAULT_HANGUL);
+        assert!(!older.hangul_hotkey().enabled());
+
+        // 켠 것은 켠 채로 남는다.
+        let on = Settings { hotkey_hangul_enabled: true, ..Default::default() };
+        assert_eq!(on.hangul_hotkey(), hotkey::DEFAULT_HANGUL);
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(back.hotkey_hangul_enabled);
+        assert_eq!(back.hangul_hotkey(), hotkey::DEFAULT_HANGUL);
 
         let text = serde_json::to_string_pretty(&s).unwrap();
         assert!(text.contains("\"hotkey_hangul\": \"Shift+Space\""), "{text}");
@@ -676,8 +708,16 @@ mod tests {
     #[test]
     fn hangul_joins_duplicate_detection() {
         // 한/영에 영역 선택과 같은 조합을 넣으면 둘 중 하나만 먹는다.
-        let s = Settings { hotkey_hangul: hotkey::DEFAULT_REGION, ..Default::default() };
+        let s = Settings {
+            hotkey_hangul: hotkey::DEFAULT_REGION,
+            hotkey_hangul_enabled: true,
+            ..Default::default()
+        };
         assert_eq!(s.duplicate_hotkeys().len(), 1);
+
+        // 꺼 두었으면 등록하지 않으므로 겹친 것이 아니다.
+        let off = Settings { hotkey_hangul_enabled: false, ..s };
+        assert!(off.duplicate_hotkeys().is_empty());
     }
 
     #[test]

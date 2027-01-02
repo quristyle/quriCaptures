@@ -304,7 +304,7 @@ impl App {
             (CaptureMode::Monitor.hotkey_id(), self.settings.hotkey_monitor),
             (CaptureMode::Window.hotkey_id(), self.settings.hotkey_window),
             (CaptureMode::Repeat.hotkey_id(), self.settings.hotkey_repeat),
-            (menu::HOTKEY_HANGUL, self.settings.hotkey_hangul),
+            (menu::HOTKEY_HANGUL, self.settings.hangul_hotkey()),
         ]
     }
 
@@ -1237,7 +1237,7 @@ impl App {
             || new_settings.hotkey_monitor != self.settings.hotkey_monitor
             || new_settings.hotkey_window != self.settings.hotkey_window
             || new_settings.hotkey_repeat != self.settings.hotkey_repeat
-            || new_settings.hotkey_hangul != self.settings.hotkey_hangul
+            || new_settings.hangul_hotkey() != self.settings.hangul_hotkey()
             || new_settings.grab_desktop_hotkeys != self.settings.grab_desktop_hotkeys;
 
         let auto_update_changed = new_settings.auto_update != self.settings.auto_update;

@@ -116,6 +116,8 @@ enum Id {
     HotkeyRepeat,
     /// 한/영 전환. 캡처가 아니지만 같은 키 공간을 쓰므로 같은 탭에 있다.
     HotkeyHangul,
+    /// 한/영 전환 단축키를 쓸지. 기본은 끔.
+    HangulEnabled,
     RecommendHotkeys,
     OpenConfigFile,
     /// 깃허브에 새 버전이 있는지 물어본다.
@@ -667,6 +669,17 @@ impl SettingsWindow {
             Id::PinCapture => self.draft.pin_capture = !self.draft.pin_capture,
             Id::Autostart => self.draft.autostart = !self.draft.autostart,
             Id::AutoUpdate => self.draft.auto_update = !self.draft.auto_update,
+            Id::HangulEnabled => {
+                self.draft.hotkey_hangul_enabled = !self.draft.hotkey_hangul_enabled;
+                let dups = self.draft.duplicate_hotkeys();
+                self.note = if let Some((a, b)) = dups.first() {
+                    format!("'{a}'와 '{b}'가 같은 조합입니다 — 둘 중 하나만 동작합니다")
+                } else if self.draft.hotkey_hangul_enabled {
+                    "한/영 전환 단축키를 씁니다 (확인을 눌러야 적용됩니다)".into()
+                } else {
+                    "한/영 전환 단축키를 쓰지 않습니다 (확인을 눌러야 적용됩니다)".into()
+                };
+            }
             Id::GrabDesktop => {
                 self.draft.grab_desktop_hotkeys = !self.draft.grab_desktop_hotkeys;
                 // 켰을 때 벌어지는 일이 OS 마다 다르다 — 우분투는 데스크톱
@@ -700,7 +713,7 @@ impl SettingsWindow {
             Id::RecommendHotkeys => {
                 self.draft.apply_recommended_hotkeys();
                 self.note =
-                    "기본값으로 되돌렸습니다 — Super+Shift 계열 · 한/영 Shift+Space · 가로채기 켬".into();
+                    "기본값으로 되돌렸습니다 — Super+Shift 계열 · 한/영 조합 Shift+Space · 가로채기 켬".into();
             }
             Id::Ok => return self.apply(),
             Id::Cancel => {
@@ -940,14 +953,18 @@ impl SettingsWindow {
                 };
                 self.hotkey_field(&mut pm, fonts, Id::HotkeyHangul,
                     w::rect(fx, y, half, row()), &text);
+                // 조합 칸 오른쪽에 「사용」 칸. 기본은 꺼져 있다 — 켜면
+                // Shift+Space 가 전역에서 삼켜지므로 원하는 사람만 켠다.
+                check(self, &mut pm, Id::HangulEnabled, "사용",
+                    self.draft.hotkey_hangul_enabled, 1, y + (row() - check_h()) / 2.0, true);
                 // 안내는 두 줄로 나눈다. `hint` 는 접지도 줄이지도 않아서
                 // 한 줄에 다 적으면 창 밖으로 흘러 나간다.
                 y += row() + theme::px(4.0);
                 self.hint(&mut pm, fonts, fx, y,
-                    "켜져 있는 동안 그 조합은 어디서나 한/영 전환이 됩니다 — 띄어쓰기로 가지 않습니다.");
+                    "「사용」을 켜면 그 조합이 어디서나 한/영 전환이 됩니다 — 띄어쓰기로 가지 않습니다.");
                 y += theme::px(18.0);
                 self.hint(&mut pm, fonts, fx, y,
-                    "쓰지 않으려면 칸을 누르고 Backspace 를 누릅니다.");
+                    "기본은 꺼져 있습니다. 조합을 바꾸려면 칸을 누르고 새 조합을 누릅니다.");
                 y += theme::px(18.0);
 
                 // 막힌 조합을 뚫는 방법이 OS 마다 다르다. 스위치는 하나지만
