@@ -46,6 +46,7 @@ mod backend;
 #[cfg(windows)]
 mod icon_win;
 
+pub mod capslock;
 pub mod dialogs;
 pub mod hotkey;
 pub mod modal;
@@ -55,6 +56,7 @@ pub mod tray;
 
 pub use event::{Event, Key, Modifiers, MouseButton, WindowId};
 pub use hotkey::{HotkeyId, Hotkeys, Registration};
+pub use capslock::CapsCtrl;
 pub use ime::Ime;
 pub use notify::{Level, Notifier};
 pub use tray::{Tray, TrayEvent, TrayItem, TrayModel, DOUBLE_CLICK};

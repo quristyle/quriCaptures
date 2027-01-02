@@ -118,6 +118,8 @@ enum Id {
     HotkeyHangul,
     /// 한/영 전환 단축키를 쓸지. 기본은 끔.
     HangulEnabled,
+    /// Caps Lock 을 Ctrl 로 쓸지. 기본은 끔.
+    CapsLockCtrl,
     RecommendHotkeys,
     OpenConfigFile,
     /// 깃허브에 새 버전이 있는지 물어본다.
@@ -680,6 +682,14 @@ impl SettingsWindow {
                     "한/영 전환 단축키를 쓰지 않습니다 (확인을 눌러야 적용됩니다)".into()
                 };
             }
+            Id::CapsLockCtrl => {
+                self.draft.caps_lock_as_ctrl = !self.draft.caps_lock_as_ctrl;
+                self.note = if self.draft.caps_lock_as_ctrl {
+                    "Caps Lock 을 Ctrl 로 씁니다 (확인을 눌러야 적용됩니다)".into()
+                } else {
+                    "Caps Lock 을 원래대로 씁니다 (확인을 눌러야 적용됩니다)".into()
+                };
+            }
             Id::GrabDesktop => {
                 self.draft.grab_desktop_hotkeys = !self.draft.grab_desktop_hotkeys;
                 // 켰을 때 벌어지는 일이 OS 마다 다르다 — 우분투는 데스크톱
@@ -995,6 +1005,23 @@ impl SettingsWindow {
                     w::rect(col1, hk_top + row() + theme::px(9.0), half, check_h()),
                     grab_label, self.draft.grab_desktop_hotkeys, grab_enabled);
                 self.hint(&mut pm, fonts, col1 + theme::px(26.0), hk_top + row() + check_h() + theme::px(11.0), grab_hint);
+
+                // Caps Lock → Ctrl. 단축키는 아니지만 같은 「키보드」 이야기라
+                // 가로채기 아래, 오른쪽 칸의 비어 있던 셋째·넷째 줄에 둔다.
+                let caps_supported = qc_ui::CapsCtrl::supported();
+                #[cfg(unix)]
+                let caps_hint = if caps_supported {
+                    "데스크톱 키보드 설정에 적습니다. 끄면 되돌립니다."
+                } else {
+                    "이 데스크톱에서는 바꿀 수 없습니다."
+                };
+                #[cfg(windows)]
+                let caps_hint = "프로그램이 떠 있는 동안 Caps Lock 이 Ctrl 이 됩니다.";
+                let caps_top = hk_top + (row() + theme::px(6.0)) * 2.0 + theme::px(16.0);
+                self.checkbox(&mut pm, fonts, Id::CapsLockCtrl,
+                    w::rect(col1, caps_top, half, check_h()),
+                    "Caps Lock 을 Ctrl 로 쓰기", self.draft.caps_lock_as_ctrl, caps_supported);
+                self.hint(&mut pm, fonts, col1 + theme::px(26.0), caps_top + check_h() + theme::px(2.0), caps_hint);
                 y += pad();
             }
 

@@ -41,7 +41,7 @@ use crate::overlay::{Overlay, OverlayResult};
 use crate::pin::{PinAction, PinBoard};
 use crate::settings_window::{SettingsAction, SettingsWindow};
 use qc_core::common::Waker;
-use qc_ui::{Hotkeys, Ime, Notifier, Tray, TrayEvent};
+use qc_ui::{CapsCtrl, Hotkeys, Ime, Notifier, Tray, TrayEvent};
 
 /// 캡처한 영역에 잠깐 보여 주는 테두리가 떠 있는 시간.
 const BORDER_FLASH_MS: u64 = 350;
@@ -70,6 +70,8 @@ pub struct App {
     /// 쓰이지 않지만, 만들어 두는 값이 싸다(X11 쪽도 연결 하나를 빌려
     /// 들 뿐 배열은 처음 누를 때 읽는다).
     ime: Ime,
+    /// Caps Lock → Ctrl. 설정이 꺼져 있으면 아무것도 걸지 않는다.
+    caps: CapsCtrl,
     waker: Waker,
     ipc: Option<Server>,
 
@@ -156,6 +158,7 @@ impl App {
         let notifier = Notifier::new(settings.mute_notifications);
         let hotkeys = Hotkeys::new(&ui);
         let ime = Ime::new(&ui);
+        let caps = CapsCtrl::new(&ui);
 
         let ipc_waker = waker.clone();
         let ipc = match Server::bind_with_waker(
@@ -181,6 +184,7 @@ impl App {
             notifier,
             hotkeys,
             ime,
+            caps,
             updater: {
                 let w = waker.clone();
                 qc_core::app::update::Updater::new(std::sync::Arc::new(move || w.wake()))
@@ -206,6 +210,11 @@ impl App {
 
         app.start_tray();
         app.apply_hotkeys();
+        // 꺼져 있으면 건드리지 않는다 — 리눅스에서 사용자가 데스크톱에서
+        // 직접 켜 둔 `ctrl:nocaps` 를 시작할 때마다 지우면 안 된다.
+        if app.settings.caps_lock_as_ctrl {
+            app.apply_caps_lock(true);
+        }
         app.capture.watch_monitor_changes();
         autostart::refresh_if_stale();
         app.sync_autostart(loaded);
@@ -342,6 +351,16 @@ impl App {
                 failed.join(", ")
             );
             self.notifier.warn("단축키를 등록하지 못했습니다", &body);
+        }
+    }
+
+    /// Caps Lock → Ctrl 을 켜거나 끈다. 안 되면 알린다 — 칸을 켰는데 아무
+    /// 일도 없으면 사용자가 원인을 알 길이 없다.
+    fn apply_caps_lock(&mut self, on: bool) {
+        let result = if on { self.caps.enable() } else { self.caps.disable() };
+        if let Err(e) = result {
+            qc_warn!("Caps Lock 설정을 바꾸지 못했습니다: {e}");
+            self.notifier.warn("Caps Lock 을 바꾸지 못했습니다", &e);
         }
     }
 
@@ -838,6 +857,7 @@ impl App {
             // 3. 시간이 된 일
             if self.remap_pending {
                 self.remap_pending = false;
+                self.ime.keyboard_changed();
                 let list = self.hotkey_list();
                 self.hotkeys.remap(&list);
             }
@@ -1242,6 +1262,7 @@ impl App {
 
         let auto_update_changed = new_settings.auto_update != self.settings.auto_update;
         let on_top_changed = new_settings.editor_on_top != self.settings.editor_on_top;
+        let caps_changed = new_settings.caps_lock_as_ctrl != self.settings.caps_lock_as_ctrl;
 
         self.settings = new_settings;
         self.notifier.set_muted(self.settings.mute_notifications);
@@ -1256,6 +1277,9 @@ impl App {
         }
         if hotkeys_changed {
             self.apply_hotkeys();
+        }
+        if caps_changed {
+            self.apply_caps_lock(self.settings.caps_lock_as_ctrl);
         }
         // 떠 있는 편집 창은 다음 캡처까지 기다리지 않고 바로 바꾼다.
         if on_top_changed {

@@ -227,6 +227,15 @@ pub struct Settings {
     /// 되는 일이라, 원하는 사람만 설정 창의 「사용」 칸으로 켠다. 이 항목이
     /// 없던 판의 설정 파일도 꺼진 채로 읽힌다.
     pub hotkey_hangul_enabled: bool,
+
+    /// Caps Lock 을 Ctrl 로 쓸지(`qc_ui::capslock`). **기본값은 끔.**
+    ///
+    /// 한/영 전환과 같은 까닭으로 여기 있다 — 상주 프로그램이 이미 전역
+    /// 키를 쥐고 있는데 키 바꾸기 도구를 또 띄울 까닭이 없다. Windows 는
+    /// 프로그램이 떠 있는 동안 키보드 후크로 바꾸고, 리눅스는 데스크톱
+    /// 키보드 설정(XKB `ctrl:nocaps`)에 적는다. 이 항목이 없던 판의 설정
+    /// 파일도 꺼진 채로 읽힌다.
+    pub caps_lock_as_ctrl: bool,
 }
 
 impl Default for Settings {
@@ -269,6 +278,7 @@ impl Default for Settings {
             hotkey_repeat: hotkey::DEFAULT_REPEAT,
             hotkey_hangul: hotkey::DEFAULT_HANGUL,
             hotkey_hangul_enabled: false,
+            caps_lock_as_ctrl: false,
         }
     }
 }
@@ -718,6 +728,18 @@ mod tests {
         // 꺼 두었으면 등록하지 않으므로 겹친 것이 아니다.
         let off = Settings { hotkey_hangul_enabled: false, ..s };
         assert!(off.duplicate_hotkeys().is_empty());
+    }
+
+    #[test]
+    fn caps_lock_as_ctrl_is_off_by_default_and_roundtrips() {
+        assert!(!Settings::default().caps_lock_as_ctrl);
+        // 이 항목이 없던 판의 설정 파일도 꺼진 채로 읽힌다.
+        let older: Settings = serde_json::from_str(r#"{"jpeg_quality": 90}"#).unwrap();
+        assert!(!older.caps_lock_as_ctrl);
+        // 켠 것은 켠 채로 남는다.
+        let on = Settings { caps_lock_as_ctrl: true, ..Default::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(back.caps_lock_as_ctrl);
     }
 
     #[test]

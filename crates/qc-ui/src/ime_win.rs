@@ -34,6 +34,9 @@ impl Imp {
         Imp { scan }
     }
 
+    /// 가상 키가 정본이라 다시 찾을 것이 없다.
+    pub fn keyboard_changed(&mut self) {}
+
     pub fn toggle_hangul(&mut self) -> Result<(), String> {
         let down = INPUT {
             r#type: INPUT_KEYBOARD,

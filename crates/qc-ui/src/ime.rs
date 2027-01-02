@@ -42,6 +42,13 @@ impl Ime {
     pub fn toggle_hangul(&mut self) -> Result<(), String> {
         self.inner.toggle_hangul()
     }
+
+    /// 키보드 배열이 바뀌었다. 찾아 둔 키 번호를 잊고 다음에 누를 때 다시
+    /// 찾는다 — Caps Lock 을 Ctrl 로 바꾸는 것처럼 데스크톱이 배열을 통째로
+    /// 다시 걸면 빌려 둔 키코드가 지워진다.
+    pub fn keyboard_changed(&mut self) {
+        self.inner.keyboard_changed()
+    }
 }
 
 #[cfg(unix)]
